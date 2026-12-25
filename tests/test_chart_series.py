@@ -1,0 +1,33 @@
+"""Regression tests for same-named PSEG chart overlays."""
+
+import unittest
+
+from custom_components.psegli.psegli import PSEGLIClient
+
+
+class ChartSeriesTest(unittest.TestCase):
+    def test_column_overlays_do_not_replace_measured_usage(self):
+        for name in ("Meter - Off-Peak", "Meter - On-Peak"):
+            measured = {
+                "name": name,
+                "type": "areaspline",
+                "data": [{"x": 1794614400000, "y": 1.5}, {"x": 1794618000000, "y": 0}],
+            }
+            overlay = {
+                "name": name,
+                "type": "column",
+                "data": [{"x": 1794614400000, "y": 0}],
+            }
+            for series in ([measured, overlay], [overlay, measured]):
+                with self.subTest(name=name, order=[s["type"] for s in series]):
+                    parsed = PSEGLIClient._parse_data(None, {}, {"Data": {"series": series}})
+                    self.assertEqual(
+                        [p["value"] for p in parsed["chart_data"][name]["valid_points"]],
+                        [1.5, 0],
+                    )
+
+    def test_standalone_column_series_remains_supported(self):
+        name = "Meter - Off-Peak"
+        series = [{"name": name, "type": "column", "data": [{"x": 1794614400000, "y": 2}]}]
+        parsed = PSEGLIClient._parse_data(None, {}, {"Data": {"series": series}})
+        self.assertEqual(parsed["chart_data"][name]["latest_value"], 2)

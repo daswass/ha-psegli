@@ -260,8 +260,18 @@ class PSEGLIClient:
 
         # Parse chart data
         if "Data" in chart_data and "series" in chart_data["Data"]:
-            for series in chart_data["Data"]["series"]:
+            chart_series = chart_data["Data"]["series"]
+            # PSEG includes same-named column overlays with zero values
+            # alongside the areaspline series that contains actual usage.
+            usage_series_names = {
+                series.get("name")
+                for series in chart_series
+                if series.get("type") == "areaspline" and series.get("data")
+            }
+            for series in chart_series:
                 series_name = series.get("name", "Unknown")
+                if series.get("type") == "column" and series_name in usage_series_names:
+                    continue
                 data_points = series.get("data", [])
                 
                 _LOGGER.debug("Processing series: %s with %d data points", series_name, len(data_points))
