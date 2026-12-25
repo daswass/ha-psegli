@@ -761,6 +761,7 @@ async def _process_chart_data(hass: HomeAssistant, chart_data: dict[str, Any]) -
                     "source": "psegli",  # Use domain as source
                     "unit_of_measurement": "kWh",
                     "mean_type": StatisticMeanType.NONE,
+                    "unit_class": "energy",
                     "has_sum": True,  # Set to True since we're sending cumulative totals
                     "name": f"PSEG {series_name}",
                 }
