@@ -34,30 +34,30 @@ async def _check_url_health(session: aiohttp.ClientSession, base_url: str) -> bo
         return False
 
 
-async def _discover_addon_base_url(session: aiohttp.ClientSession) -> Optional[str]:
-    """Discover the running addon URL via the Home Assistant Supervisor API."""
-    token = os.environ.get("SUPERVISOR_TOKEN")
-    if not token:
+async def _discover_addon_base_url() -> Optional[str]:
+    """Discover the running addon via the local Supervisor socket."""
+    socket_path = os.environ.get("SUPERVISOR_SOCKET")
+    if not socket_path:
         return None
 
-    headers = {"Authorization": f"Bearer {token}"}
     try:
-        async with session.get(
-            "http://supervisor/addons",
-            headers=headers,
-            timeout=HEALTH_TIMEOUT,
-        ) as resp:
-            if resp.status != 200:
-                return None
-            payload = await resp.json()
-            for addon in payload.get("data", {}).get("addons", []):
-                slug = addon.get("slug", "")
-                if not slug.endswith(ADDON_SLUG_SUFFIX):
-                    continue
-                if addon.get("state") != "started":
-                    continue
-                host = slug.replace("_", "-")
-                return f"http://{host}:8000"
+        connector = aiohttp.UnixConnector(path=socket_path)
+        async with aiohttp.ClientSession(connector=connector) as session:
+            async with session.get(
+                "http://localhost/addons",
+                timeout=HEALTH_TIMEOUT,
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                payload = await resp.json()
+                for addon in payload.get("data", {}).get("addons", []):
+                    slug = addon.get("slug", "")
+                    if not slug.endswith(ADDON_SLUG_SUFFIX):
+                        continue
+                    if addon.get("state") != "started":
+                        continue
+                    host = slug.replace("_", "-")
+                    return f"http://{host}:8000"
     except Exception as exc:
         logger.debug("Supervisor addon discovery failed: %s", exc)
     return None
@@ -72,7 +72,7 @@ async def get_addon_base_url(force_refresh: bool = False) -> str:
 
     candidates: list[str] = []
     async with aiohttp.ClientSession() as session:
-        discovered = await _discover_addon_base_url(session)
+        discovered = await _discover_addon_base_url()
         if discovered:
             candidates.append(discovered)
 

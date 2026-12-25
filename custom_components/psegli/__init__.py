@@ -13,6 +13,7 @@ from homeassistant.components.recorder.statistics import (
     get_last_statistics,
 )
 from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import StatisticMeanType
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
@@ -759,7 +760,7 @@ async def _process_chart_data(hass: HomeAssistant, chart_data: dict[str, Any]) -
                     "statistic_id": statistic_id,  # Use proper format
                     "source": "psegli",  # Use domain as source
                     "unit_of_measurement": "kWh",
-                    "has_mean": False,
+                    "mean_type": StatisticMeanType.NONE,
                     "has_sum": True,  # Set to True since we're sending cumulative totals
                     "name": f"PSEG {series_name}",
                 }
