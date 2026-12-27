@@ -17,7 +17,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         client = types.SimpleNamespace(test_connection=AsyncMock(side_effect=InvalidAuth()))
         service=AsyncMock(); login=AsyncMock()
         h=types.SimpleNamespace(data={'psegli':{'e':client}},services=types.SimpleNamespace(async_call=service))
-        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e'), DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),get_fresh_cookies=login)
+        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e'), DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),get_fresh_cookies=login,persist_session=MagicMock())
         fn=extract('async_scheduled_cookie_refresh',env)
         await fn();await fn()
         login.assert_not_called()
@@ -41,6 +41,13 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls,[])
         fn=next(n for n in SETUP.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='async_scheduled_cookie_refresh')
         self.assertNotIn('get_fresh_cookies',ast.unparse(fn))
+    def test_empty_cookie_state_not_resurrected(self):
+        src=SOURCE.read_text()
+        self.assertIn('"session_cookies" in entry.data',src)
+        fn=next(n for n in SETUP.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='async_scheduled_cookie_refresh')
+        handler=next(n for n in ast.walk(fn) if isinstance(n,ast.ExceptHandler) and isinstance(n.type,ast.Name) and n.type.id=='InvalidAuth')
+        self.assertIn('persist_session(current_client)',ast.unparse(handler.body[0]))
+
     def test_per_entry_task_and_exception_protection(self):
         src=SOURCE.read_text()
         self.assertIn('entry.async_on_unload(task.cancel)',src)

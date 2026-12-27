@@ -3,12 +3,17 @@
   "name": "PSEG Long Island",
   "documentation": "https://github.com/daswass/ha-psegli",
   "dependencies": [],
-  "codeowners": ["@daswass"],
-  "requirements": ["requests>=2.31.0", "beautifulsoup4>=4.9.0"],
+  "codeowners": [
+    "@daswass"
+  ],
+  "requirements": [
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.9.0"
+  ],
   "ssdp": [],
   "zeroconf": [],
   "homekit": {},
-  "version": "2.4.7",
+  "version": "2.4.9",
   "config_flow": true,
   "iot_class": "cloud_polling"
 }

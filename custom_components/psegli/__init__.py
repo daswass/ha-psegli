@@ -126,7 +126,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Create client (cookie may be empty if MFA pending - enter_mfa_code will update it)
     client = PSEGLIClient(cookie or "")
-    if (entry.data.get("session_cookies")
+    if ("session_cookies" in entry.data
             and entry.data.get("session_cookie_source") == cookie):
         client.restore_session(entry.data["session_cookies"])
         client._bootstrap_names = set(entry.data.get("session_bootstrap_names", []))
@@ -140,6 +140,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except InvalidAuth as e:
             _LOGGER.error("Authentication failed: %s", e)
             _LOGGER.warning("PSEG authentication required; use Configure or refresh_cookie once")
+        except ConnectionError:
+            _LOGGER.warning("PSEG unavailable during setup; manual recovery retained")
     
     # Create coordinator for automatic updates (like Opower)
     coordinator = PSEGCoordinator(hass, entry, client)
@@ -157,6 +159,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         state = current_client.export_session()
         if state != entry.data.get("session_cookies"):
             hass.config_entries.async_update_entry(entry, data={**entry.data, "session_cookies": state, "session_cookie_source": current_client.cookie, "session_bootstrap_names": list(current_client._bootstrap_names)})
+
+    persist_session(client)
 
     # Register manual service for backfilling
     async def async_update_statistics_manual(call: Any) -> None:
@@ -179,6 +183,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 _LOGGER.warning("No chart data found in response")
                 
         except InvalidAuth as e:
+            persist_session(current_client)
             _LOGGER.error("Authentication failed during update: %s", e)
             _LOGGER.debug("Cookie refresh will be attempted at the next scheduled time (XX:00 or XX:30)")
             
@@ -391,6 +396,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         try:
             await current_client.test_connection()
         except InvalidAuth:
+            persist_session(current_client)
             _LOGGER.warning("PSEG session expired; manual reauthentication required. "
                             "Scheduled login skipped to avoid repeated MFA messages.")
             await hass.services.async_call(

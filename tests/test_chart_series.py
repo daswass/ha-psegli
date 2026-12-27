@@ -2,7 +2,16 @@
 
 import unittest
 
-from custom_components.psegli.psegli import PSEGLIClient
+import sys
+import types
+from pathlib import Path
+pkg = types.ModuleType("chart_client")
+pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/psegli")]
+sys.modules[pkg.__name__] = pkg
+errors = types.ModuleType("chart_client.exceptions")
+errors.InvalidAuth = type("InvalidAuth", (Exception,), {})
+sys.modules[errors.__name__] = errors
+from chart_client.psegli import PSEGLIClient
 
 
 class ChartSeriesTest(unittest.TestCase):

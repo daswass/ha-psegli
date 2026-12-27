@@ -99,24 +99,28 @@ class PSEGLIClient:
                                 if k not in {"domain_specified", "domain_initial_dot"}})
             c.domain_specified = item.get("domain_specified", True)
             c.domain_initial_dot = item.get("domain_initial_dot", False)
+            host = "mysmartenergy.psegliny.com"
+            domain = c.domain.lstrip(".")
+            if domain not in {host, "psegliny.com"}:
+                continue
             self.session.cookies.set_cookie(c)
 
     def _test_connection_sync(self) -> bool:
         """Test the connection to PSEG (synchronous)."""
         try:
-            response = self.session.get("https://mysmartenergy.psegliny.com/Dashboard")
+            response = self.session.get("https://mysmartenergy.psegliny.com/Dashboard", timeout=30)
             response.raise_for_status()
 
             # Check if we're redirected to login page
             if self._is_logged_out(response):
                 _LOGGER.error("Cookie rejected - redirected to login page")
                 raise InvalidAuth("Cookie rejected - redirected to login page")
-            
+
             _LOGGER.debug("PSEG connection test successful")
             return True
         except requests.exceptions.RequestException as err:
             _LOGGER.error("Failed to connect to PSEG: %s", err)
-            raise InvalidAuth("Invalid authentication") from err
+            raise ConnectionError("PSEG connection failed") from err
 
     @staticmethod
     def _is_logged_out(response: requests.Response) -> bool:
@@ -151,20 +155,19 @@ class PSEGLIClient:
 
     def _get_dashboard_page(self) -> tuple[str, str]:
         """Get the Dashboard page and extract RequestVerificationToken."""
-        dashboard_response = self.session.get("https://mysmartenergy.psegliny.com/Dashboard")
+        dashboard_response = self.session.get("https://mysmartenergy.psegliny.com/Dashboard", timeout=30)
         if dashboard_response.status_code != 200:
             raise InvalidAuth("Failed to get Dashboard page")
-        
+
         # Extract the token from the page
         import re
         token_match = re.search(r'name="__RequestVerificationToken" type="hidden" value="([^"]+)"', dashboard_response.text)
         if token_match:
             request_token = token_match.group(1)
-            _LOGGER.debug("Found RequestVerificationToken: %s...", request_token[:20])
         else:
             _LOGGER.error("Could not find RequestVerificationToken on /Dashboard")
             raise InvalidAuth("Could not find RequestVerificationToken on /Dashboard")
-        
+
         return dashboard_response.text, request_token
 
     def _setup_chart_context(self, request_token: str, start_date: datetime, end_date: datetime) -> None:
@@ -186,14 +189,13 @@ class PSEGLIClient:
             "ChartComparison3": "0",
             "ChartComparison4": "0"
         }
-        
-        _LOGGER.debug("Making Chart/ setup request with hourly granularity (start: %s, end: %s)", 
+
+        _LOGGER.debug("Making Chart/ setup request with hourly granularity (start: %s, end: %s)",
                     start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
-        _LOGGER.debug("Chart setup data: %s", chart_setup_data)
-        
-        chart_setup_response = self.session.post(chart_setup_url, data=chart_setup_data)
+
+        chart_setup_response = self.session.post(chart_setup_url, data=chart_setup_data, timeout=30)
         chart_setup_response.raise_for_status()
-        
+
         # Check for redirect response in Chart/ request - if it redirects, the request failed
         try:
             chart_setup_json = json.loads(chart_setup_response.text)
@@ -213,16 +215,14 @@ class PSEGLIClient:
         chart_data_params = {
             "_": int(datetime.now().timestamp() * 1000)  # Cache buster
         }
-        
+
         _LOGGER.debug("Making ChartData/ request to get hourly data")
-        chart_response = self.session.get(chart_data_url, params=chart_data_params)
+        chart_response = self.session.get(chart_data_url, params=chart_data_params, timeout=30)
         chart_response.raise_for_status()
-        
+
         # Debug: Log the response content
         _LOGGER.debug("ChartData response status: %s", chart_response.status_code)
-        _LOGGER.debug("ChartData response headers: %s", dict(chart_response.headers))
-        _LOGGER.debug("ChartData response content (first 500 chars): %s", chart_response.text[:500])
-        
+
         chart_data = json.loads(chart_response.text)
         return chart_data
 
@@ -231,7 +231,7 @@ class PSEGLIClient:
         try:
             # First check if our cookie is still valid
             self._test_connection_sync()
-            
+
             # Calculate date range based on days_back parameter
             if days_back == 0:
                 # Yesterday to today (accounting for data lag)
@@ -241,19 +241,19 @@ class PSEGLIClient:
                 # days_back days ago to now
                 end_date = datetime.now()
                 start_date = end_date - timedelta(days=days_back)
-            
-            _LOGGER.debug("Date calculation: days_back=%d, start_date=%s, end_date=%s", 
+
+            _LOGGER.debug("Date calculation: days_back=%d, start_date=%s, end_date=%s",
                         days_back, start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
-            
+
             # Step 1: Get Dashboard page and extract token
             _, request_token = self._get_dashboard_page()
-            
+
             # Step 2: Set up Chart context
             self._setup_chart_context(request_token, start_date, end_date)
-            
+
             # Step 3: Get actual chart data
             chart_data = self._get_chart_data()
-            
+
             # Create a minimal widget data structure since we're not fetching it
             widget_data = {"AjaxResults": []}
 
@@ -287,25 +287,25 @@ class PSEGLIClient:
             if result_item.get("Action") == "Prepend" and "usageWidget" in result_item.get("Value", ""):
                 html_content = result_item.get("Value", "")
                 soup = BeautifulSoup(html_content, "html.parser")
-                
+
                 usage_widgets = soup.find_all("div", class_="usageWidget")
                 for widget in usage_widgets:
                     usage_h2 = widget.find("h2")
                     if usage_h2:
                         usage_value = usage_h2.get_text(strip=True)
-                        
+
                         description_div = widget.find("div", class_="widgetDescription")
                         description = description_div.get_text(strip=True) if description_div else ""
-                        
+
                         range_alert = widget.find("div", class_="rangeAlert")
                         comparison = range_alert.get_text(strip=True) if range_alert else ""
-                        
+
                         # Extract numeric value
                         try:
                             numeric_value = float(usage_value.replace("kWh", "").strip())
                         except ValueError:
                             numeric_value = 0.0
-                        
+
                         result["widgets"][description] = {
                             "value": numeric_value,
                             "raw_value": usage_value,
@@ -328,9 +328,9 @@ class PSEGLIClient:
                 if series.get("type") == "column" and series_name in usage_series_names:
                     continue
                 data_points = series.get("data", [])
-                
+
                 _LOGGER.debug("Processing series: %s with %d data points", series_name, len(data_points))
-                
+
                 valid_points = []
                 for i, point in enumerate(data_points):
                     if isinstance(point, dict) and "x" in point and "y" in point:
@@ -353,15 +353,15 @@ class PSEGLIClient:
                         # Array format: appears to be daily summaries, not hourly data
                         # Skip this format when we're looking for hourly consumption data
                         continue
-                
+
                 if valid_points:
                     latest_point = max(valid_points, key=lambda x: x["timestamp"])
                     values = [p["value"] for p in valid_points]
-                    
+
                     # Debug logging
-                    _LOGGER.debug("Series %s: %d valid points, values: %s", 
+                    _LOGGER.debug("Series %s: %d valid points, values: %s",
                                  series_name, len(valid_points), values[:5])
-                    
+
                     result["chart_data"][series_name] = {
                         "latest_value": latest_point["value"],
                         "latest_timestamp": latest_point["timestamp"].isoformat(),
@@ -372,6 +372,6 @@ class PSEGLIClient:
                         "valid_points": valid_points  # Include the actual data points
                     }
 
-        return result 
+        return result
 
- 
+

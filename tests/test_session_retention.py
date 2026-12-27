@@ -78,3 +78,12 @@ class PendingMFA(unittest.IsolatedAsyncioTestCase):
         req=api.LoginRequest(username='fake',password='fake')
         results=await asyncio.gather(api.login(req),api.login(req))
         self.assertTrue(all(r.mfa_required for r in results));api.PSEGAutoLogin.assert_called_once()
+
+class SecretLogs(unittest.TestCase):
+    def test_no_auth_debug_dumps(self):
+        client=(ROOT/'custom_components/psegli/psegli.py').read_text()
+        browser_src=(ROOT/'addons/psegli-automation/auto_login.py').read_text()
+        for forbidden in ['request_token[:20]', 'Chart setup data: %s', 'ChartData response headers: %s']:
+            self.assertNotIn(forbidden,client)
+        self.assertNotIn('mfa_fail_debug.html',browser_src)
+        self.assertNotIn('mfa_page_debug.html',browser_src)

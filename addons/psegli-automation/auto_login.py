@@ -63,9 +63,14 @@ class PSEGAutoLogin:
     def load_storage_state(self):
         """Read only this account's private Playwright state; never log its content."""
         try:
-            if self.state_path.is_symlink():
+            if self.state_path.is_symlink() or self.state_path.parent.is_symlink():
                 return None
-            return json.loads(self.state_path.read_text())
+            if self.state_path.stat().st_mode & 0o077:
+                return None
+            state = json.loads(self.state_path.read_text())
+            if not isinstance(state, dict) or not isinstance(state.get("cookies"), list) or not isinstance(state.get("origins"), list):
+                return None
+            return state
         except (OSError, ValueError):
             return None
 
@@ -82,6 +87,8 @@ class PSEGAutoLogin:
         self.target_cookies = cookies
         self.login_cookies = {c["name"]: c["value"] for c in cookies}
         state = await self.context.storage_state()
+        if self.state_path.parent.is_symlink():
+            raise ValueError("Private session directory cannot be a symlink")
         self.state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.state_path.parent, 0o700)
         fd, temp = tempfile.mkstemp(prefix=".session-", dir=self.state_path.parent)
@@ -454,7 +461,7 @@ class PSEGAutoLogin:
                                 method_clicked = True
                                 break
                         if not method_clicked:
-                            _LOGGER.warning("⚠️ %s MFA option not found - saving page to mfa_page_debug.html for debug", self.mfa_method)
+                            _LOGGER.warning("⚠️ %s MFA option not found; provider UI may have changed", self.mfa_method)
                     
                     # Click "Send code" / "Receive code" - required to trigger the verification code
                     send_selectors = (
@@ -732,15 +739,7 @@ class PSEGAutoLogin:
                         continue
             
             if not mfa_input:
-                _LOGGER.error("❌ MFA input field not found - page may have changed. Current URL: %s", self.page.url)
-                try:
-                    content = await self.page.content()
-                    if len(content) > 500:
-                        with open("mfa_fail_debug.html", "w", encoding="utf-8") as f:
-                            f.write(content)
-                    _LOGGER.error("Page saved to mfa_fail_debug.html for inspection")
-                except Exception:
-                    pass
+                _LOGGER.error("MFA input field not found; provider UI may have changed")
                 return None
             
             await mfa_input.click()
