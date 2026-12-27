@@ -50,6 +50,7 @@ class PSEGAutoLogin:
         self.target_cookies = []
         self.failure_stage = "initialization"
         self.fresh = False
+        self.resume_diagnostics = {}
         self.state_path = Path("/data/sessions") / (hashlib.sha256(email.strip().lower().encode()).hexdigest() + ".json")
         
         # URLs for the realistic browsing flow
@@ -106,18 +107,76 @@ class PSEGAutoLogin:
                 os.unlink(temp)
         return True
 
+    def saved_session_metadata(self):
+        """Allowlisted metadata only; never return identity-bearing values/keys."""
+        try:
+            state = self.load_storage_state()
+            if state is None:
+                return {"saved_state_available": False}
+            if (any(not isinstance(c, dict) for c in state["cookies"])
+                    or any(not isinstance(o, dict)
+                           or not isinstance(o.get("localStorage", []), list)
+                           or not isinstance(o.get("indexedDB", []), list)
+                           for o in state["origins"])):
+                return {"saved_state_available": True, "metadata_status": "invalid_structure"}
+            allowed_hosts = {"psegliny.com", "myaccount.psegliny.com",
+                             "id.myaccount.psegliny.com", "mysmartenergy.psegliny.com"}
+            cookies = []
+            for c in state["cookies"]:
+                domain = str(c.get("domain", "")).lstrip(".")
+                expiry = c.get("expires")
+                cookies.append({
+                    "name": c.get("name") if c.get("name") in {
+                        "MM_SID", "__RequestVerificationToken", "sid", "idx", "JSESSIONID"} else "other",
+                    "domain": domain if domain in allowed_hosts else "other",
+                    "root_path": c.get("path") == "/",
+                    "persistent": isinstance(expiry, (int, float)) and expiry > 0,
+                    "expired": isinstance(expiry, (int, float)) and 0 < expiry <= time.time(),
+                })
+            return {"saved_state_available": True, "cookies": cookies,
+                    "origin_count": len(state["origins"]),
+                    "local_storage_entry_count": sum(len(o.get("localStorage", [])) for o in state["origins"]),
+                    "indexed_db_entry_count": sum(len(o.get("indexedDB", [])) for o in state["origins"]),
+                    "session_storage_persisted": False}
+        except Exception:
+            # Observation must never prevent the existing authentication flow.
+            return {"saved_state_available": False, "metadata_status": "unavailable"}
+
+    def safe_page_location(self):
+        """Return fixed categories, never provider path/query/fragment or page text."""
+        u = urlparse(self.page.url)
+        if u.hostname == "mysmartenergy.psegliny.com":
+            return "energy_dashboard" if u.path.rstrip("/") == "/Dashboard" else "energy_other"
+        if u.hostname == "id.myaccount.psegliny.com":
+            return "identity_provider"
+        if u.hostname == "myaccount.psegliny.com":
+            return "account_dashboard" if u.path.startswith("/dashboards") else "account_other"
+        return "other"
+
     async def try_saved_session(self) -> bool:
+        self.resume_diagnostics = {"stage": "load_state", **self.saved_session_metadata()}
         if not self.load_storage_state():
             return False
         try:
+            self.resume_diagnostics["stage"] = "energy_dashboard"
             await self.page.goto(self.final_dashboard, wait_until="domcontentloaded", timeout=20000)
+            self.resume_diagnostics["direct_location"] = self.safe_page_location()
             if await self.capture_verified_session():
+                self.resume_diagnostics["result"] = "authenticated"
                 return True
-            # Let the saved identity-provider session perform SSO before credentials.
+            # Existing saved-state-only flow: diagnostics do not add navigation,
+            # submit forms, click verification factors, or request credentials.
+            self.resume_diagnostics["stage"] = "account_energy_redirect"
             await self.page.goto(self.mysmartenergy_redirect, wait_until="networkidle", timeout=20000)
-            return await self.capture_verified_session()
-        except Exception:
-            _LOGGER.info("Saved PSEG session cannot currently authenticate")
+            self.resume_diagnostics["redirect_location"] = self.safe_page_location()
+            result = await self.capture_verified_session()
+            self.resume_diagnostics["result"] = "authenticated" if result else "not_authenticated"
+            return result
+        except Exception as exc:
+            self.resume_diagnostics["exception"] = type(exc).__name__
+            self.resume_diagnostics["result"] = "browser_error"
+            _LOGGER.info("Saved PSEG session unavailable: stage=%s exception=%s",
+                         self.resume_diagnostics["stage"], type(exc).__name__)
             return False
 
     async def settled_page_content(self):
