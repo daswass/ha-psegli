@@ -121,3 +121,25 @@ Then in another terminal:
 2. When you get the SMS code, `curl -X POST http://localhost:8000/login/mfa -H "Content-Type: application/json" -d '{"code":"123456"}'`
 
 A browser window will open so you can watch the MFA flow.
+
+### Session retention and verification (unreleased source)
+
+The app saves Playwright storage state only after an exact MySmartEnergy Dashboard
+URL, a rendered anti-CSRF input, and a target-scoped MM_SID cookie are present.
+Per-account files under the app's persistent /data/sessions use mode 0600;
+the directory uses 0700. Writes are atomic. This state contains credentials:
+exclude it from support bundles and never publish it. No public/config/www path
+is used. Saved state is attempted before entering credentials. PSEG can still
+expire sessions or require MFA; storage persistence cannot override provider policy.
+Playwright storage state covers cookies/local storage, not sessionStorage.
+
+Login/MFA operations are serialized. Repeated /login while verification is
+pending returns its existing status without sending another code. To deliberately
+abandon a stale challenge, POST /login with restart: true; this is an explicit
+user action, not a scheduled retry. Complete verification with /login/mfa.
+
+These changes require a newly built/released app image (Dockerfile copies source
+at build time), followed by the normal Home Assistant app update. They are not
+activated by reloading the integration. Deploy the matching integration source,
+then perform one explicitly requested login/MFA and test saved-session reuse
+across an app restart. Offline tests do not establish provider acceptance.

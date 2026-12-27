@@ -8,6 +8,12 @@ import asyncio
 import logging
 import random
 import time
+import os
+import json
+import hashlib
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
 from typing import Optional, Dict, Any, List
 from playwright.async_api import async_playwright, Browser, Page, BrowserContext
 
@@ -41,6 +47,8 @@ class PSEGAutoLogin:
         self.page = None
         self.login_cookies = {}
         self.exceptional_dashboard_data = None
+        self.target_cookies = []
+        self.state_path = Path("/data/sessions") / (hashlib.sha256(email.strip().lower().encode()).hexdigest() + ".json")
         
         # URLs for the realistic browsing flow
         self.brave_search_url = "https://search.brave.com/search?q=pseg+long+island&source=desktop"
@@ -52,6 +60,64 @@ class PSEGAutoLogin:
         self.mysmartenergy_redirect = "https://myaccount.psegliny.com/LI/Header/RedirectMDMWidget"
         self.final_dashboard = "https://mysmartenergy.psegliny.com/Dashboard"
     
+    def load_storage_state(self):
+        """Read only this account's private Playwright state; never log its content."""
+        try:
+            if self.state_path.is_symlink() or self.state_path.parent.is_symlink():
+                return None
+            if self.state_path.stat().st_mode & 0o077:
+                return None
+            state = json.loads(self.state_path.read_text())
+            if not isinstance(state, dict) or not isinstance(state.get("cookies"), list) or not isinstance(state.get("origins"), list):
+                return None
+            return state
+        except (OSError, ValueError):
+            return None
+
+    async def capture_verified_session(self) -> bool:
+        """Validate dashboard structure before exporting or persisting credentials."""
+        target = urlparse(self.page.url)
+        if target.hostname != "mysmartenergy.psegliny.com" or target.path.rstrip("/") != "/Dashboard":
+            return False
+        if not await self.page.locator('input[name="__RequestVerificationToken"]').count():
+            return False
+        cookies = await self.context.cookies([self.final_dashboard])
+        if not any(c["name"] == "MM_SID" and c["value"] for c in cookies):
+            return False
+        self.target_cookies = cookies
+        self.login_cookies = {c["name"]: c["value"] for c in cookies}
+        state = await self.context.storage_state()
+        if self.state_path.parent.is_symlink():
+            raise ValueError("Private session directory cannot be a symlink")
+        self.state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.state_path.parent, 0o700)
+        fd, temp = tempfile.mkstemp(prefix=".session-", dir=self.state_path.parent)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump(state, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, self.state_path)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
+        return True
+
+    async def try_saved_session(self) -> bool:
+        if not self.load_storage_state():
+            return False
+        try:
+            await self.page.goto(self.final_dashboard, wait_until="domcontentloaded", timeout=20000)
+            if await self.capture_verified_session():
+                return True
+            # Let the saved identity-provider session perform SSO before credentials.
+            await self.page.goto(self.mysmartenergy_redirect, wait_until="networkidle", timeout=20000)
+            return await self.capture_verified_session()
+        except Exception:
+            _LOGGER.info("Saved PSEG session cannot currently authenticate")
+            return False
+
     async def setup_browser(self) -> bool:
         """Initialize Playwright browser with stealth options."""
         try:
@@ -75,7 +141,9 @@ class PSEGAutoLogin:
             )
             
             # Create context with stealth options
+            state = self.load_storage_state()
             self.context = await self.browser.new_context(
+                storage_state=state,
                 viewport={'width': 1920, 'height': 1080},
                 user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
                 extra_http_headers={
@@ -175,7 +243,7 @@ class PSEGAutoLogin:
             return True
             
         except Exception as e:
-            _LOGGER.error(f"Failed to setup browser: {e}")
+            _LOGGER.error("Browser operation failed (details suppressed)")
             return False
     
     async def setup_request_interception(self):
@@ -184,7 +252,7 @@ class PSEGAutoLogin:
             await self.page.route("**/*", self.handle_request)
             _LOGGER.info("✅ Request interception setup complete")
         except Exception as e:
-            _LOGGER.warning(f"Could not setup request interception: {e}")
+            _LOGGER.warning("Browser operation failed (details suppressed)")
     
     async def handle_request(self, route):
         """Handle intercepted requests to capture cookies and exceptional dashboard data."""
@@ -208,7 +276,7 @@ class PSEGAutoLogin:
                 }
                 _LOGGER.info(f"📋 Captured exceptional dashboard data")
         except Exception as e:
-            _LOGGER.debug(f"Error handling request: {e}")
+            _LOGGER.debug("Browser operation failed (details suppressed)")
         
         # Continue with the request
         await route.continue_()
@@ -221,7 +289,7 @@ class PSEGAutoLogin:
         _LOGGER.error("   Workaround: Use the 'mfa_code' parameter when calling the addon API")
         _LOGGER.error("   (check your email for the code, then retry with the code).")
         _LOGGER.error("   Or log in manually in a browser and export cookies for the integration.")
-        _LOGGER.error(f"   Current URL: {current_url[:100]}...")
+        _LOGGER.error("Verification must be completed explicitly")
     
     def parse_cookies(self, cookie_header: str):
         """Parse cookie header and extract important cookies."""
@@ -238,7 +306,7 @@ class PSEGAutoLogin:
                     if name in ['MM_SID', '__RequestVerificationToken', 'ASP.NET_SessionId']:
                         self.login_cookies[name] = value
         except Exception as e:
-            _LOGGER.warning(f"Error parsing cookies: {e}")
+            _LOGGER.warning("Browser operation failed (details suppressed)")
     
     async def simulate_realistic_browsing(self) -> bool:
         """Simulate realistic browsing pattern to avoid detection."""
@@ -283,13 +351,12 @@ class PSEGAutoLogin:
                 await self.page.wait_for_load_state('networkidle')
                 _LOGGER.info("✅ Login page loaded")
             except Exception as e:
-                _LOGGER.warning(f"⚠️ Login page navigation wait failed: {e}")
+                _LOGGER.warning("Browser operation failed (details suppressed)")
                 # Check current URL and continue if we're already on the right page
                 current_url = self.page.url
                 if "id.myaccount.psegliny.com" in current_url:
-                    _LOGGER.info(f"✅ Already on login page: {current_url}")
+                    pass
                 else:
-                    _LOGGER.error(f"❌ Not on expected login page: {current_url}")
                     return False
             
             # Step 4: Fill login form
@@ -394,13 +461,7 @@ class PSEGAutoLogin:
                                 method_clicked = True
                                 break
                         if not method_clicked:
-                            _LOGGER.warning("⚠️ %s MFA option not found - saving page to mfa_page_debug.html for debug", self.mfa_method)
-                            try:
-                                debug_content = await self.page.content()
-                                with open("mfa_page_debug.html", "w", encoding="utf-8") as f:
-                                    f.write(debug_content)
-                            except Exception:
-                                pass
+                            _LOGGER.warning("⚠️ %s MFA option not found; provider UI may have changed", self.mfa_method)
                     
                     # Click "Send code" / "Receive code" - required to trigger the verification code
                     send_selectors = (
@@ -481,7 +542,7 @@ class PSEGAutoLogin:
                                 self._log_mfa_error(current_url)
                                 return False
                         except Exception as mfa_err:
-                            _LOGGER.error(f"❌ MFA code entry failed: {mfa_err}")
+                            _LOGGER.error("MFA code entry failed")
                             self._log_mfa_error(current_url)
                             return False
                     else:
@@ -504,10 +565,9 @@ class PSEGAutoLogin:
                     if any(x in page_content.lower() for x in ["verification", "code", "multi-factor", "authenticate"]):
                         self._log_mfa_error(current_url)
                     else:
-                        _LOGGER.error(f"❌ Login failed - still on login page: {current_url}")
+                        pass
                     return False
                 else:
-                    _LOGGER.error(f"❌ Failed to reach dashboard: {current_url}")
                     return False
             
             # Step 5: Wait for exceptional dashboard to load and manually make redirect request
@@ -524,7 +584,7 @@ class PSEGAutoLogin:
             try:
                 await self.page.wait_for_load_state('domcontentloaded', timeout=10000)
             except Exception as e:
-                _LOGGER.warning(f"⚠️ DOM content load wait failed: {e}")
+                _LOGGER.warning("Browser operation failed (details suppressed)")
             
             # Check if we captured the exceptional dashboard data
             if not self.exceptional_dashboard_data:
@@ -564,11 +624,11 @@ class PSEGAutoLogin:
                         # Follow the redirect by getting the final URL
                         final_url = response.headers.get('location')
                         if final_url:
-                            _LOGGER.info(f"🔄 Following redirect to: {final_url}")
+                            _LOGGER.info("Following authenticated redirect")
                             try:
                                 await self.page.goto(final_url, wait_until='domcontentloaded', timeout=20000)
                             except Exception as nav_error:
-                                _LOGGER.warning(f"⚠️ Redirect navigation failed: {nav_error}, trying direct navigation...")
+                                _LOGGER.warning("Redirect navigation failed; trying direct navigation")
                                 await self.page.goto(self.mysmartenergy_redirect, wait_until='domcontentloaded', timeout=20000)
                         else:
                             _LOGGER.warning("⚠️ No location header in redirect, trying direct navigation...")
@@ -578,7 +638,7 @@ class PSEGAutoLogin:
                         await self.page.goto(self.mysmartenergy_redirect, wait_until='domcontentloaded', timeout=20000)
                         
                 except Exception as e:
-                    _LOGGER.warning(f"⚠️ Manual redirect failed: {e}, falling back to direct navigation...")
+                    _LOGGER.warning("Browser operation failed (details suppressed)")
                     await self.page.goto(self.mysmartenergy_redirect, wait_until='domcontentloaded', timeout=20000)
             
             # Wait for MySmartEnergy dashboard - use more robust navigation approach
@@ -586,14 +646,13 @@ class PSEGAutoLogin:
                 # First try to wait for the URL change
                 await self.page.wait_for_url(lambda url: "mysmartenergy.psegliny.com/Dashboard" in url, timeout=20000)
             except Exception as e:
-                _LOGGER.warning(f"⚠️ URL wait failed: {e}, trying alternative approach...")
+                _LOGGER.warning("Browser operation failed (details suppressed)")
                 # Fallback: wait for any navigation to complete and check current URL
                 await self.page.wait_for_load_state('networkidle', timeout=20000)
                 
                 # Check if we're on the right page
                 current_url = self.page.url
                 if "mysmartenergy.psegliny.com/Dashboard" not in current_url:
-                    _LOGGER.warning(f"⚠️ Not on expected dashboard, current URL: {current_url}")
                     # Try to navigate directly if we're not on the right page
                     await self.page.goto(self.final_dashboard, wait_until='domcontentloaded', timeout=20000)
             
@@ -607,18 +666,14 @@ class PSEGAutoLogin:
             # Wait a moment for any additional requests to complete
             await asyncio.sleep(3.0)
             
-            # Get cookies from browser context
-            context_cookies = await self.context.cookies()
-            for cookie in context_cookies:
-                if cookie['domain'] in ['.psegliny.com', '.myaccount.psegliny.com', '.mysmartenergy.psegliny.com']:
-                    self.login_cookies[cookie['name']] = cookie['value']
-                    _LOGGER.info(f"🍪 Context cookie: {cookie['name']} = {cookie['value'][:50]}...")
-            
+            if not await self.capture_verified_session():
+                return False
+
             _LOGGER.info("✅ Realistic browsing pattern completed successfully")
             return True
             
         except Exception as e:
-            _LOGGER.error(f"Error during realistic browsing: {e}")
+            _LOGGER.error("Browser operation failed (details suppressed)")
             return False
     
     async def continue_after_mfa(self, mfa_code: str) -> Optional[str]:
@@ -684,15 +739,7 @@ class PSEGAutoLogin:
                         continue
             
             if not mfa_input:
-                _LOGGER.error("❌ MFA input field not found - page may have changed. Current URL: %s", self.page.url)
-                try:
-                    content = await self.page.content()
-                    if len(content) > 500:
-                        with open("mfa_fail_debug.html", "w", encoding="utf-8") as f:
-                            f.write(content)
-                    _LOGGER.error("Page saved to mfa_fail_debug.html for inspection")
-                except Exception:
-                    pass
+                _LOGGER.error("MFA input field not found; provider UI may have changed")
                 return None
             
             await mfa_input.click()
@@ -761,24 +808,20 @@ class PSEGAutoLogin:
                     else:
                         await self.page.goto(self.mysmartenergy_redirect, wait_until='domcontentloaded', timeout=20000)
                 except Exception as e:
-                    _LOGGER.warning(f"Manual redirect failed: {e}")
+                    _LOGGER.warning("Browser operation failed (details suppressed)")
                     await self.page.goto(self.mysmartenergy_redirect, wait_until='domcontentloaded', timeout=20000)
             
             await self.page.wait_for_url(lambda url: "mysmartenergy.psegliny.com/Dashboard" in url, timeout=20000)
             await self.page.wait_for_load_state('networkidle', timeout=10000)
             await asyncio.sleep(3.0)
             
-            context_cookies = await self.context.cookies()
-            for cookie in context_cookies:
-                if cookie['domain'] in ['.psegliny.com', '.myaccount.psegliny.com', '.mysmartenergy.psegliny.com']:
-                    self.login_cookies[cookie['name']] = cookie['value']
-            
+            if not await self.capture_verified_session():
+                return None
             return self.format_cookies_for_api()
         except Exception as e:
-            _LOGGER.error("MFA continuation failed: %s (type: %s)", e, type(e).__name__)
-            _LOGGER.error("Current URL at failure: %s", self.page.url if self.page else "no page")
+            _LOGGER.error("MFA continuation failed (%s)", type(e).__name__)
             import traceback
-            _LOGGER.debug("Traceback: %s", traceback.format_exc())
+            _LOGGER.debug("MFA continuation error details suppressed")
             return None
     
     def format_cookies_for_api(self) -> str:
@@ -792,14 +835,14 @@ class PSEGAutoLogin:
             
             if cookie_strings:
                 result = "; ".join(cookie_strings)
-                _LOGGER.info(f"🍪 Formatted cookies for API: {result[:100]}...")
+                _LOGGER.info("Authenticated target cookies prepared")
                 return result
             else:
                 _LOGGER.warning("⚠️ No valid cookies to format for API")
                 return ""
                 
         except Exception as e:
-            _LOGGER.warning(f"Error formatting cookies for API: {e}")
+            _LOGGER.warning("Browser operation failed (details suppressed)")
             return ""
     
     async def get_cookies(self) -> Optional[str]:
@@ -810,6 +853,9 @@ class PSEGAutoLogin:
                 _LOGGER.error("❌ Failed to setup browser")
                 return None
             
+            if await self.try_saved_session():
+                return self.format_cookies_for_api()
+
             # Follow the realistic browsing pattern
             result = await self.simulate_realistic_browsing()
             if result is False:
@@ -822,8 +868,7 @@ class PSEGAutoLogin:
             # Check if we got the cookies we need
             if self.login_cookies:
                 _LOGGER.info("✅ SUCCESS: Got cookies from realistic browsing pattern")
-                for name, value in self.login_cookies.items():
-                    _LOGGER.info(f"🍪 {name}: {value[:50]}...")
+
                 
                 # Format cookies for API use
                 return self.format_cookies_for_api()
@@ -832,7 +877,7 @@ class PSEGAutoLogin:
                 return ""
                 
         except Exception as e:
-            _LOGGER.error(f"Error getting cookies: {e}")
+            _LOGGER.error("Browser operation failed (details suppressed)")
             return None
         finally:
             # Don't cleanup when MFA is required - caller needs the browser for continue_after_mfa()
@@ -847,7 +892,7 @@ class PSEGAutoLogin:
             if self.playwright:
                 await self.playwright.stop()
         except Exception as e:
-            _LOGGER.warning(f"Error during cleanup: {e}")
+            _LOGGER.warning("Browser operation failed (details suppressed)")
 
 # API Endpoints for Home Assistant integration
 async def get_pseg_cookies(email: str, password: str) -> Optional[str]:
@@ -866,7 +911,7 @@ async def get_pseg_cookies(email: str, password: str) -> Optional[str]:
         cookie_getter = PSEGAutoLogin(email=email, password=password)
         return await cookie_getter.get_cookies()
     except Exception as e:
-        _LOGGER.error(f"Failed to get PSEG cookies: {e}")
+        _LOGGER.error("Browser operation failed (details suppressed)")
         return None
 
 def get_pseg_cookies_sync(email: str, password: str) -> Optional[str]:
@@ -883,7 +928,7 @@ def get_pseg_cookies_sync(email: str, password: str) -> Optional[str]:
     try:
         return asyncio.run(get_pseg_cookies(email, password))
     except Exception as e:
-        _LOGGER.error(f"Failed to get PSEG cookies synchronously: {e}")
+        _LOGGER.error("Browser operation failed (details suppressed)")
         return None
 
 # Compatibility wrapper for existing integration
@@ -900,10 +945,10 @@ async def get_fresh_cookies(username: str, password: str) -> Optional[str]:
         Cookie string in format "MM_SID=value; __RequestVerificationToken=value" or None if failed
     """
     try:
-        _LOGGER.info(f"Login attempt for user: {username}")
+        _LOGGER.info("PSEG login requested")
         return await get_pseg_cookies(username, password)
     except Exception as e:
-        _LOGGER.error(f"Login error: {e}")
+        _LOGGER.error("Browser operation failed (details suppressed)")
         return None
 
 # Test function for standalone usage
@@ -922,7 +967,6 @@ async def main():
     args = parser.parse_args()
     
     _LOGGER.info("🚀 Starting PSEG Auto Login - Home Assistant Addon")
-    _LOGGER.info(f"📧 Email: {args.email}")
     _LOGGER.info("🔒 Headless mode: %s", not args.headed)
     _LOGGER.info("📱 MFA method: %s", args.mfa_method)
     
@@ -941,12 +985,7 @@ async def main():
         return 1
     elif cookies:
         _LOGGER.info("🎉 SUCCESS: Cookies obtained successfully!")
-        _LOGGER.info("=" * 80)
-        _LOGGER.info("COOKIE STRING (for Home Assistant integration):")
-        _LOGGER.info("=" * 80)
-        _LOGGER.info(cookies)
-        _LOGGER.info("=" * 80)
-        _LOGGER.info(f"📋 Total length: {len(cookies)} characters")
+        _LOGGER.info("Session retained privately; credential output suppressed")
         return 0
     else:
         _LOGGER.error("❌ FAILED: Could not obtain cookies")

@@ -1,0 +1,89 @@
+import asyncio, importlib.util, sys, types, tempfile, unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+import requests
+ROOT=Path(__file__).resolve().parents[1]
+pkg=types.ModuleType('retention_client');pkg.__path__=[str(ROOT/'custom_components/psegli')];sys.modules[pkg.__name__]=pkg
+err=types.ModuleType('retention_client.exceptions');err.InvalidAuth=type('InvalidAuth',(Exception,),{});sys.modules[err.__name__]=err
+from retention_client.psegli import PSEGLIClient
+class Cookies(unittest.TestCase):
+    def test_rotation_and_deletion_scope(self):
+        from urllib3._collections import HTTPHeaderDict
+        for domain in ['', 'mysmartenergy.psegliny.com','.mysmartenergy.psegliny.com','.psegliny.com']:
+            for delete in [False,True]:
+                with self.subTest(domain=domain,delete=delete):
+                    c=PSEGLIClient('MM_SID=old')
+                    h='MM_SID=new; Path=/; Secure'+('; Domain='+domain if domain else '')+('; Max-Age=0' if delete else '')
+                    resp=requests.Response();resp.url='https://mysmartenergy.psegliny.com/Dashboard';resp.raw=types.SimpleNamespace(headers=HTTPHeaderDict({'Set-Cookie':h}))
+                    c._reconcile_bootstrap(resp)
+                    from email.message import Message
+                    from http.cookiejar import CookieJar
+                    from requests.cookies import MockRequest
+                    message=Message();message.add_header('Set-Cookie',h)
+                    raw_response=types.SimpleNamespace(info=lambda:message)
+                    req=requests.Request('GET',resp.url).prepare()
+                    c.session.cookies.extract_cookies(raw_response,MockRequest(req))
+                    header=c.session.prepare_request(requests.Request('GET',resp.url)).headers.get('Cookie','')
+                    self.assertNotIn('old',header);self.assertEqual(header.count('MM_SID='),0 if delete else 1)
+    def test_structured_roundtrip_expiry_scope(self):
+        c=PSEGLIClient('MM_SID=old');c.session.cookies.set('expired','no',domain='.psegliny.com',expires=1)
+        restored=PSEGLIClient('');restored.restore_session(c.export_session())
+        header=restored.session.prepare_request(requests.Request('GET','https://mysmartenergy.psegliny.com/Dashboard')).headers.get('Cookie','')
+        self.assertIn('MM_SID=old',header);self.assertNotIn('expired',header)
+# Browser module is imported with an inert Playwright stub; never launches a browser.
+mod=types.ModuleType('playwright.async_api')
+for name in ['async_playwright','Browser','Page','BrowserContext']:setattr(mod,name,MagicMock())
+sys.modules.setdefault('playwright',types.ModuleType('playwright'));sys.modules['playwright.async_api']=mod
+spec=importlib.util.spec_from_file_location('browser_retention',ROOT/'addons/psegli-automation/auto_login.py');browser=importlib.util.module_from_spec(spec);spec.loader.exec_module(browser)
+class Browser(unittest.IsolatedAsyncioTestCase):
+    async def test_verified_save_private_and_target_filtered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c=browser.PSEGAutoLogin('fake@example.invalid','not-real');c.state_path=Path(tmp)/'sessions/account.json'
+            c.page=types.SimpleNamespace(url=c.final_dashboard,locator=lambda _:types.SimpleNamespace(count=AsyncMock(return_value=1)))
+            c.context=types.SimpleNamespace(cookies=AsyncMock(return_value=[dict(name='MM_SID',value='fake')]),storage_state=AsyncMock(return_value={'cookies':[],'origins':[]}))
+            self.assertTrue(await c.capture_verified_session());c.context.cookies.assert_awaited_once_with([c.final_dashboard])
+            self.assertEqual(c.state_path.stat().st_mode&0o777,0o600);self.assertEqual(c.state_path.parent.stat().st_mode&0o777,0o700)
+            self.assertEqual(c.load_storage_state(),{'cookies':[],'origins':[]})
+    async def test_logged_out_not_persisted(self):
+        c=browser.PSEGAutoLogin('fake','fake');c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/login')
+        c.context=MagicMock();self.assertFalse(await c.capture_verified_session());c.context.storage_state.assert_not_called()
+    async def test_saved_session_before_credentials(self):
+        c=browser.PSEGAutoLogin('fake','fake');c.setup_browser=AsyncMock(return_value=True);c.try_saved_session=AsyncMock(return_value=True);c.simulate_realistic_browsing=AsyncMock();c.cleanup=AsyncMock();c.login_cookies={'MM_SID':'fake'}
+        self.assertIn('MM_SID=',await c.get_cookies());c.simulate_realistic_browsing.assert_not_called()
+if __name__=='__main__':unittest.main()
+class PendingMFA(unittest.IsolatedAsyncioTestCase):
+    async def test_login_idempotent_and_explicit_restart(self):
+        sys.modules['auto_login']=browser
+        sys.modules.setdefault('uvicorn',types.ModuleType('uvicorn'))
+        spec=importlib.util.spec_from_file_location('addon_api',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        pending=types.SimpleNamespace(email='fake',cleanup=AsyncMock())
+        api._mfa_session=pending
+        result=await api.login(api.LoginRequest(username='fake',password='fake'))
+        self.assertTrue(result.mfa_required);pending.cleanup.assert_not_called()
+        created=types.SimpleNamespace(get_cookies=AsyncMock(return_value='MFA_REQUIRED'))
+        api.PSEGAutoLogin=MagicMock(return_value=created)
+        result=await api.login(api.LoginRequest(username='fake',password='fake',restart=True))
+        self.assertTrue(result.mfa_required);pending.cleanup.assert_awaited_once()
+        api.PSEGAutoLogin.assert_called_once()
+    async def test_concurrent_login_only_one_browser(self):
+        api=sys.modules.get('addon_api')
+        if api is None:
+            await self.test_login_idempotent_and_explicit_restart()
+            # Imported module is retained through this test's own attribute instead below.
+            sys.modules['auto_login']=browser
+            spec=importlib.util.spec_from_file_location('addon_api2',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        api._mfa_session=None
+        created=types.SimpleNamespace(email='fake',get_cookies=AsyncMock(return_value='MFA_REQUIRED'))
+        api.PSEGAutoLogin=MagicMock(return_value=created)
+        req=api.LoginRequest(username='fake',password='fake')
+        results=await asyncio.gather(api.login(req),api.login(req))
+        self.assertTrue(all(r.mfa_required for r in results));api.PSEGAutoLogin.assert_called_once()
+
+class SecretLogs(unittest.TestCase):
+    def test_no_auth_debug_dumps(self):
+        client=(ROOT/'custom_components/psegli/psegli.py').read_text()
+        browser_src=(ROOT/'addons/psegli-automation/auto_login.py').read_text()
+        for forbidden in ['request_token[:20]', 'Chart setup data: %s', 'ChartData response headers: %s']:
+            self.assertNotIn(forbidden,client)
+        self.assertNotIn('mfa_fail_debug.html',browser_src)
+        self.assertNotIn('mfa_page_debug.html',browser_src)

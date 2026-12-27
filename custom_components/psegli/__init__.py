@@ -119,64 +119,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.error("No username/password provided")
         return False
     
-    # If no cookie available, try to get one from the addon
-    mfa_pending = False
+    # Only an explicit config flow or refresh_cookie action may start MFA.
+    # Startup retries must not repeatedly send verification messages.
     if not cookie:
-        _LOGGER.debug("No cookie available, attempting to get fresh cookies from addon...")
-        try:
-            mfa_method = entry.data.get(CONF_MFA_METHOD, "sms")
-            cookies = await get_fresh_cookies(username, password, mfa_method=mfa_method)
-            
-            if cookies and cookies != MFA_REQUIRED:
-                # Cookies are already in string format from addon
-                cookie_string = cookies
-                cookie = cookie_string  # Update local for rest of setup
-                _LOGGER.debug("Successfully obtained fresh cookies from addon")
-                
-                # Store cookie in config entry for future use
-                hass.config_entries.async_update_entry(
-                    entry,
-                    data={**entry.data, CONF_COOKIE: cookie_string},
-                )
-            elif cookies == MFA_REQUIRED:
-                # Allow setup to complete - user must call enter_mfa_code with the code
-                mfa_pending = True
-                _LOGGER.info("PSEG requires MFA - setup will complete; call enter_mfa_code with the code")
-                channel = "phone" if mfa_method == "sms" else "email"
-                await hass.async_create_task(
-                    hass.services.async_call(
-                        "persistent_notification",
-                        "create",
-                        {
-                            "title": "PSEG Integration: MFA Required",
-                            "message": f"PSEG sent a verification code to your {channel}. Go to Developer Tools > Actions and call 'PSEG Long Island: Enter MFA Code' with the code.",
-                            "notification_id": "psegli_mfa_required",
-                        },
-                    )
-                )
-            else:
-                _LOGGER.warning("Addon not available or failed to get cookies")
-        except Exception as e:
-            _LOGGER.warning("Failed to get cookies from addon: %s", e)
-    
-    # Fail only if we have no cookie and MFA isn't pending (addon unavailable or login failed)
-    if not cookie and not mfa_pending:
-        _LOGGER.error("No cookie available and addon failed to provide one. Start the addon and try again, or configure a cookie manually.")
-        await hass.async_create_task(
-            hass.services.async_call(
-                "persistent_notification",
-                "create",
-                {
-                    "title": "PSEG Integration: Cookie Required",
-                    "message": "No authentication cookie available. Ensure the PSEG addon is running, then try again. Or go to Settings > Integrations > PSEG Long Island > Configure to provide a cookie manually.",
-                    "notification_id": "psegli_cookie_required",
-                },
-            )
-        )
-        return False
-    
+        _LOGGER.warning("PSEG authentication required; startup will not request a verification code")
+
     # Create client (cookie may be empty if MFA pending - enter_mfa_code will update it)
     client = PSEGLIClient(cookie or "")
+    if ("session_cookies" in entry.data
+            and entry.data.get("session_cookie_source") == cookie):
+        client.restore_session(entry.data["session_cookies"])
+        client._bootstrap_names = set(entry.data.get("session_bootstrap_names", []))
     hass.data[DOMAIN][entry.entry_id] = client
     
     # Test connection only when we have a cookie (skip when MFA pending)
@@ -186,7 +139,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.debug("PSEG connection test successful")
         except InvalidAuth as e:
             _LOGGER.error("Authentication failed: %s", e)
-            raise ConfigEntryAuthFailed("Invalid authentication")
+            _LOGGER.warning("PSEG authentication required; use Configure or refresh_cookie once")
+        except ConnectionError:
+            _LOGGER.warning("PSEG unavailable during setup; manual recovery retained")
     
     # Create coordinator for automatic updates (like Opower)
     coordinator = PSEGCoordinator(hass, entry, client)
@@ -200,6 +155,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Listen for config changes (when user updates cookie via options)
     entry.async_on_unload(entry.add_update_listener(async_update_options))
     
+    def persist_session(current_client):
+        state = current_client.export_session()
+        if state != entry.data.get("session_cookies"):
+            hass.config_entries.async_update_entry(entry, data={**entry.data, "session_cookies": state, "session_cookie_source": current_client.cookie, "session_bootstrap_names": list(current_client._bootstrap_names)})
+
+    persist_session(client)
+
     # Register manual service for backfilling
     async def async_update_statistics_manual(call: Any) -> None:
         """Manually update statistics table with PSEG data (for backfilling)."""
@@ -210,12 +172,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Get the current client instance from hass.data (which gets updated during cookie refresh)
             current_client = hass.data[DOMAIN][entry.entry_id]
             
-            # Debug: Log which client we're using and its cookie
-            _LOGGER.debug("Update using client with cookie: %s", 
-                         current_client.cookie[:50] + "..." if len(current_client.cookie) > 50 else current_client.cookie)
-            
             # Get fresh data from PSEG with the specified days_back
             historical_data = await current_client.get_usage_data(days_back=days_back)
+            persist_session(current_client)
             
             if "chart_data" in historical_data:
                 await _process_chart_data(hass, historical_data["chart_data"])
@@ -224,6 +183,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 _LOGGER.warning("No chart data found in response")
                 
         except InvalidAuth as e:
+            persist_session(current_client)
             _LOGGER.error("Authentication failed during update: %s", e)
             _LOGGER.debug("Cookie refresh will be attempted at the next scheduled time (XX:00 or XX:30)")
             
@@ -292,13 +252,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         coordinator.client.update_cookie(cookie_string)
                         _LOGGER.debug("✅ Updated coordinator client cookie")
                 
-                _LOGGER.debug("✅ Updated client cookie: %s", cookie_string[:50] + "..." if len(cookie_string) > 50 else cookie_string)
                 _LOGGER.debug("✅ Updated client session headers")
                 
                 # Update the config entry
                 hass.config_entries.async_update_entry(
                     entry,
-                    data={**entry.data, CONF_COOKIE: cookie_string},
+                    data={**entry.data, CONF_COOKIE: cookie_string, "session_cookies": current_client.export_session(), "session_cookie_source": cookie_string, "session_bootstrap_names": list(current_client._bootstrap_names)},
                 )
                 
                 _LOGGER.debug("✅ Updated config entry with new cookie")
@@ -377,7 +336,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if cookies:
             hass.config_entries.async_update_entry(
                 entry,
-                data={**entry.data, CONF_COOKIE: cookies},
+                data={**entry.data, CONF_COOKIE: cookies, "session_cookies": []},
             )
             if entry.entry_id in hass.data.get(DOMAIN, {}):
                 current_client = hass.data[DOMAIN][entry.entry_id]
@@ -389,7 +348,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await hass.services.async_call(
                 "persistent_notification",
                 "dismiss",
-                {"notification_id": "psegli_mfa_required"},
+                {"notification_id": "psegli_auth_required"},
             )
             # Fetch and save energy data now that we have a valid cookie
             try:
@@ -430,102 +389,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     
     # Set up scheduled cookie refresh at XX:00 and XX:30
     async def async_scheduled_cookie_refresh() -> None:
-        """Automatically refresh cookies at scheduled times (XX:00 and XX:30).
-        Only refreshes when the current cookie is invalid - avoids MFA on every run.
-        """
-        _LOGGER.debug("Scheduled cookie refresh triggered")
-        
+        """Refresh data using the saved session; never send unattended MFA codes."""
+        current_client = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+        if current_client is None:
+            return
         try:
-            username = entry.data.get(CONF_USERNAME)
-            password = entry.data.get(CONF_PASSWORD)
-            cookie = entry.data.get(CONF_COOKIE, "")
-            
-            if not username or not password:
-                _LOGGER.warning("No credentials available for scheduled cookie refresh")
-                return
-            
-            # If we have a cookie, test it first - skip refresh if still valid
-            if cookie and entry.entry_id in hass.data.get(DOMAIN, {}):
-                current_client = hass.data[DOMAIN][entry.entry_id]
-                try:
-                    await current_client.test_connection()
-                    _LOGGER.debug("Cookie still valid, skipping cookie refresh (no MFA needed)")
-                    # Still update statistics - energy data may have new readings
-                    try:
-                        await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
-                        _LOGGER.debug("Statistics updated (cookie still valid)")
-                    except Exception as stats_err:
-                        _LOGGER.warning("Statistics update failed: %s", stats_err)
-                    return
-                except InvalidAuth:
-                    _LOGGER.debug("Cookie expired, proceeding with refresh")
-            
-            # Check if addon is healthy before attempting refresh
-            if not await check_addon_health():
-                _LOGGER.warning("Addon not available or unhealthy, skipping scheduled cookie refresh")
-                return
-            
-            # Attempt to get fresh cookies
-            mfa_method = entry.data.get(CONF_MFA_METHOD, "sms")
-            cookies = await get_fresh_cookies(username, password, mfa_method=mfa_method)
-            
-            if cookies == MFA_REQUIRED:
-                channel = "phone" if mfa_method == "sms" else "email"
-                _LOGGER.warning("PSEG requires MFA - check %s, then call enter_mfa_code service", channel)
-                await hass.async_create_task(
-                    hass.services.async_call(
-                        "persistent_notification",
-                        "create",
-                        {
-                            "title": "PSEG Integration: MFA Required",
-                            "message": f"PSEG sent a verification code to your {channel}. Check your {channel}, then go to Developer Tools > Services and call 'PSEG Long Island: Enter MFA Code' with the code.",
-                            "notification_id": "psegli_mfa_required",
-                        },
-                    )
-                )
-            elif cookies:
-                # Cookies are already in string format from addon
-                cookie_string = cookies
-                current_client = hass.data[DOMAIN][entry.entry_id]
-                
-                # Update the client with new cookie
-                current_client.update_cookie(cookie_string)
-                
-                # Also update the coordinator's client if it exists
-                if hasattr(entry, 'runtime_data') and entry.runtime_data:
-                    coordinator = entry.runtime_data
-                    if hasattr(coordinator, 'client'):
-                        coordinator.client.update_cookie(cookie_string)
-                        _LOGGER.debug("✅ Updated coordinator client cookie")
-                
-                _LOGGER.debug("✅ Updated client cookie: %s", cookie_string[:50] + "..." if len(cookie_string) > 50 else cookie_string)
-                _LOGGER.debug("✅ Updated client session headers")
-                
-                # Update the config entry
-                hass.config_entries.async_update_entry(
-                    entry,
-                    data={**entry.data, CONF_COOKIE: cookie_string},
-                )
-                
-                _LOGGER.debug("✅ Updated config entry with new cookie")
-                _LOGGER.debug("Scheduled cookie refresh completed successfully")
-                
-                await current_client.test_connection()
-                _LOGGER.debug("New cookie validation successful")
-                
-                _LOGGER.debug("Triggering statistics update with fresh cookies...")
-                try:
-                    await async_update_statistics_manual(type('Call', (), {'data': {'days_back': 0}})())
-                    _LOGGER.debug("Statistics update completed successfully with fresh cookies")
-                except Exception as stats_err:
-                    _LOGGER.error("Statistics update failed even with fresh cookies: %s", stats_err)
-                
-            else:
-                _LOGGER.warning("Addon failed to provide fresh cookies during scheduled refresh")
-                
-        except Exception as e:
-            _LOGGER.error("Failed to refresh cookie during scheduled refresh: %s", e)
-    
+            await current_client.test_connection()
+        except InvalidAuth:
+            persist_session(current_client)
+            _LOGGER.warning("PSEG session expired; manual reauthentication required. "
+                            "Scheduled login skipped to avoid repeated MFA messages.")
+            await hass.services.async_call(
+                "persistent_notification", "create",
+                {"title": "PSEG authentication required",
+                 "message": "The saved session expired. Use PSEG Long Island Configure "
+                            "or refresh_cookie once to sign in. No verification code "
+                            "has been requested by this scheduled update.",
+                 "notification_id": "psegli_auth_required"},
+            )
+            return
+        except Exception:
+            _LOGGER.warning("PSEG session check failed; not starting another login")
+            return
+        persist_session(current_client)
+        await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
+
     # Use standard Home Assistant approach: refresh cookies at XX:00 and XX:30
     async def refresh_cookies_scheduled():
         """Refresh cookies at scheduled times (XX:00 and XX:30)."""
@@ -544,18 +432,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             
             await asyncio.sleep(wait_seconds)
             
-            await async_scheduled_cookie_refresh()
+            try:
+                await async_scheduled_cookie_refresh()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOGGER.exception("PSEG scheduled update failed; next scheduled tick remains active")
     
-    # Start the scheduled cookie refresh task AFTER all services are registered
-    # Use a global flag that persists across reloads to prevent multiple tasks
-    if 'global_scheduled_task_running' not in hass.data:
-        hass.data['global_scheduled_task_running'] = True
-        task = hass.async_create_task(refresh_cookies_scheduled())
-        hass.data['global_scheduled_task'] = task
-        _LOGGER.debug("Started global scheduled cookie refresh task")
-    else:
-        _LOGGER.debug("Global scheduled cookie refresh task already running, skipping duplicate")
-    
+    # The task belongs to this entry and is always cancelled when it unloads.
+    task = hass.async_create_task(refresh_cookies_scheduled())
+    hass.data[DOMAIN].setdefault("scheduled_tasks", {})[entry.entry_id] = task
+    entry.async_on_unload(task.cancel)
+    _LOGGER.info("PSEG session safety active: unattended credential login disabled")
+
     return True
 
 class PSEGCoordinator(DataUpdateCoordinator):
@@ -761,6 +650,7 @@ async def _process_chart_data(hass: HomeAssistant, chart_data: dict[str, Any]) -
                     "source": "psegli",  # Use domain as source
                     "unit_of_measurement": "kWh",
                     "mean_type": StatisticMeanType.NONE,
+                    "unit_class": "energy",
                     "has_sum": True,  # Set to True since we're sending cumulative totals
                     "name": f"PSEG {series_name}",
                 }
@@ -838,9 +728,12 @@ async def _process_chart_data(hass: HomeAssistant, chart_data: dict[str, Any]) -
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Update options for PSEG Long Island."""
-    # Don't reload the entire config entry - just update the data
-    # This prevents creating multiple scheduled tasks
-    _LOGGER.debug("Options updated - no reload needed")
+    client = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    cookie = entry.data.get(CONF_COOKIE, "")
+    if client is not None and cookie != client.cookie:
+        client.update_cookie(cookie)
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "session_cookies": client.export_session(), "session_cookie_source": cookie, "session_bootstrap_names": list(client._bootstrap_names)})
+        _LOGGER.debug("Applied updated PSEG session to running client")
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -853,28 +746,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if DOMAIN in hass.data and 'coordinator' in hass.data[DOMAIN]:
         del hass.data[DOMAIN]['coordinator']
     
-    # Clean up global scheduled task flag if this is the last instance
-    if 'global_scheduled_task_running' in hass.data:
-        # Check if there are other instances running
-        other_instances = [e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]
-        if not other_instances:
-            # Cancel the running scheduled task
-            if 'global_scheduled_task' in hass.data:
-                try:
-                    task = hass.data['global_scheduled_task']
-                    if not task.done():
-                        task.cancel()
-                        _LOGGER.debug("Cancelled global scheduled cookie refresh task")
-                except Exception as e:
-                    _LOGGER.warning("Error cancelling global scheduled task: %s", e)
-                del hass.data['global_scheduled_task']
-            
-            del hass.data['global_scheduled_task_running']
-            _LOGGER.debug("Cleaned up global scheduled task flag (last instance)")
-    
+    task = hass.data.get(DOMAIN, {}).get("scheduled_tasks", {}).pop(entry.entry_id, None)
+    if task is not None:
+        task.cancel()
+    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+
     # Remove the services
     hass.services.async_remove(DOMAIN, "update_statistics")
     hass.services.async_remove(DOMAIN, "refresh_cookie")
     hass.services.async_remove(DOMAIN, "enter_mfa_code")
     
-    return True 
+    return True
