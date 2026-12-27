@@ -143,3 +143,17 @@ at build time), followed by the normal Home Assistant app update. They are not
 activated by reloading the integration. Deploy the matching integration source,
 then perform one explicitly requested login/MFA and test saved-session reuse
 across an app restart. Offline tests do not establish provider acceptance.
+
+### 2.4.10 noninteractive renewal
+
+POST /session/resume accepts only an account username, never a password or OTP.
+It uses private saved Playwright state and tries existing Dashboard/SSO navigation;
+it never invokes the credential-login flow, chooses an MFA delivery factor, or
+clicks a code-send control. An existing pending verification prevents resume.
+The browser attempt is capped at 75 seconds and shares the authentication lock;
+the HA client timeout is 90 seconds. Failure returns without requesting a code.
+
+HA tries this endpoint once on a scheduled expired-session tick. Cookies are
+validated before success, persisted privately, and followed by the normal data
+import. Otherwise a manual-authentication notice remains. Both app and integration
+must be updated; an old app returns 404 without falling back to credential login.

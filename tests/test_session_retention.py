@@ -87,3 +87,53 @@ class SecretLogs(unittest.TestCase):
             self.assertNotIn(forbidden,client)
         self.assertNotIn('mfa_fail_debug.html',browser_src)
         self.assertNotIn('mfa_page_debug.html',browser_src)
+
+class SilentResume(unittest.IsolatedAsyncioTestCase):
+    async def test_resume_never_uses_credentials_or_mfa(self):
+        sys.modules['auto_login']=browser
+        sys.modules.setdefault('uvicorn',types.ModuleType('uvicorn'))
+        spec=importlib.util.spec_from_file_location('silent_api',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        fake=types.SimpleNamespace(load_storage_state=MagicMock(return_value={'cookies':[]}),setup_browser=AsyncMock(return_value=True),try_saved_session=AsyncMock(return_value=False),get_cookies=AsyncMock(),cleanup=AsyncMock())
+        fake.browser=types.SimpleNamespace(close=AsyncMock())
+        fake.playwright=types.SimpleNamespace(stop=AsyncMock())
+        api.PSEGAutoLogin=MagicMock(return_value=fake)
+        response=await api.resume_session(api.ResumeRequest(username='fake'))
+        self.assertFalse(response.success);fake.get_cookies.assert_not_called()
+        self.assertEqual(api.PSEGAutoLogin.call_args.kwargs['password'],'')
+        fake.browser.close.assert_awaited_once();fake.playwright.stop.assert_awaited_once()
+    async def test_pending_verification_is_not_replaced(self):
+        sys.modules['auto_login']=browser
+        spec=importlib.util.spec_from_file_location('silent_pending',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        api._mfa_session=object();api.PSEGAutoLogin=MagicMock()
+        response=await api.resume_session(api.ResumeRequest(username='fake'))
+        self.assertFalse(response.success);api.PSEGAutoLogin.assert_not_called()
+
+class SilentResumeFailures(unittest.IsolatedAsyncioTestCase):
+    async def test_browser_failure_cleans_up_without_login(self):
+        sys.modules['auto_login']=browser
+        spec=importlib.util.spec_from_file_location('silent_failure',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        fake=types.SimpleNamespace(load_storage_state=MagicMock(return_value={'cookies':[]}),setup_browser=AsyncMock(side_effect=TimeoutError()),try_saved_session=AsyncMock(),get_cookies=AsyncMock(),cleanup=AsyncMock())
+        fake.browser=types.SimpleNamespace(close=AsyncMock())
+        fake.playwright=types.SimpleNamespace(stop=AsyncMock())
+        api.PSEGAutoLogin=MagicMock(return_value=fake)
+        response=await api.resume_session(api.ResumeRequest(username='fake'))
+        self.assertFalse(response.success);fake.get_cookies.assert_not_called();fake.browser.close.assert_awaited_once();fake.playwright.stop.assert_awaited_once()
+    async def test_cancelled_resume_cleans_up(self):
+        sys.modules['auto_login']=browser
+        spec=importlib.util.spec_from_file_location('silent_cancel',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        fake=types.SimpleNamespace(load_storage_state=MagicMock(return_value={'cookies':[]}),setup_browser=AsyncMock(side_effect=asyncio.CancelledError()),cleanup=AsyncMock())
+        fake.browser=types.SimpleNamespace(close=AsyncMock())
+        fake.playwright=types.SimpleNamespace(stop=AsyncMock())
+        api.PSEGAutoLogin=MagicMock(return_value=fake)
+        with self.assertRaises(asyncio.CancelledError):
+            await api.resume_session(api.ResumeRequest(username='fake'))
+        fake.browser.close.assert_awaited_once();fake.playwright.stop.assert_awaited_once()
+
+class ResumeCleanup(unittest.IsolatedAsyncioTestCase):
+    async def test_browser_close_failure_still_stops_playwright(self):
+        sys.modules['auto_login']=browser
+        spec=importlib.util.spec_from_file_location('silent_cleanup',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        fake=types.SimpleNamespace(load_storage_state=MagicMock(return_value=None),browser=types.SimpleNamespace(close=AsyncMock(side_effect=TimeoutError())),playwright=types.SimpleNamespace(stop=AsyncMock()))
+        api.PSEGAutoLogin=MagicMock(return_value=fake)
+        response=await api.resume_session(api.ResumeRequest(username='fake'))
+        self.assertFalse(response.success);fake.playwright.stop.assert_awaited_once();self.assertFalse(api._auth_lock.locked())

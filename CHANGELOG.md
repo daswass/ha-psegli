@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.4.10
+
+- Renew expired MyMeter sessions through a dedicated saved-browser-only endpoint.
+- Never enter credentials, request codes, or replace pending MFA during renewal.
+- Bound and serialize renewal attempts; preserve manual authentication fallback.
+- Dismiss authentication warnings after verified renewal and import fresh data.
+- Replace tracked infinite background loop with native HA timer registration.
+
+Update BOTH integration and app after merging; release/tag v2.4.10 for HACS,
+refresh the Supervisor store, and update the app image. No automatic new login
+is permitted. Verify saved-state-only reuse on the live provider after deployment.
+
 ## 2.4.9
 
 - Stop unattended login/MFA on startup and half-hour updates; retain manual recovery.

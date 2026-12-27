@@ -17,7 +17,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         client = types.SimpleNamespace(test_connection=AsyncMock(side_effect=InvalidAuth()))
         service=AsyncMock(); login=AsyncMock()
         h=types.SimpleNamespace(data={'psegli':{'e':client}},services=types.SimpleNamespace(async_call=service))
-        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e'), DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),get_fresh_cookies=login,persist_session=MagicMock())
+        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e',data={}), CONF_USERNAME='username', DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),get_fresh_cookies=login,persist_session=MagicMock(),renewal_lock=__import__("asyncio").Lock(),resume_saved_session=AsyncMock(return_value=None))
         fn=extract('async_scheduled_cookie_refresh',env)
         await fn();await fn()
         login.assert_not_called()
@@ -41,6 +41,37 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls,[])
         fn=next(n for n in SETUP.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='async_scheduled_cookie_refresh')
         self.assertNotIn('get_fresh_cookies',ast.unparse(fn))
+    async def test_silent_success_persists_dismisses_and_fetches(self):
+        import asyncio
+        class InvalidAuth(Exception): pass
+        client=types.SimpleNamespace(test_connection=AsyncMock(side_effect=[InvalidAuth(),True]),update_cookie=MagicMock(),export_session=MagicMock(return_value=[]),_bootstrap_names=set())
+        services=AsyncMock();config=MagicMock();fetch=AsyncMock();resume=AsyncMock(return_value='MM_SID=fake')
+        h=types.SimpleNamespace(data={'psegli':{'e':client}},services=types.SimpleNamespace(async_call=services),config_entries=types.SimpleNamespace(async_update_entry=config))
+        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e',data={'username':'fake'}),CONF_USERNAME='username',CONF_COOKIE='cookie',DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),persist_session=MagicMock(),renewal_lock=asyncio.Lock(),resume_saved_session=resume,async_update_statistics_manual=fetch)
+        await extract('async_scheduled_cookie_refresh',env)()
+        resume.assert_awaited_once_with('fake');client.update_cookie.assert_called_once_with('MM_SID=fake')
+        config.assert_called_once();fetch.assert_awaited_once()
+        self.assertEqual(services.call_args.args[:2],('persistent_notification','dismiss'))
+
+    async def test_overlapping_tick_and_unload_cancellation(self):
+        import asyncio
+        active=set();started=asyncio.Event()
+        async def renewal():
+            started.set()
+            await asyncio.Event().wait()
+        env=dict(asyncio=asyncio,active_ticks=active,async_scheduled_cookie_refresh=renewal,_LOGGER=MagicMock())
+        tick=extract('scheduled_tick',env)
+        first=asyncio.create_task(tick(None));await started.wait()
+        await tick(None)
+        self.assertEqual(len(active),1)
+        # Exercise actual unload task cancellation/gather statements.
+        unload=next(n for n in TREE.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='async_unload_entry')
+        source=ast.unparse(unload)
+        self.assertIn('await asyncio.gather(*tasks, return_exceptions=True)',source)
+        for task in list(active):task.cancel()
+        await asyncio.gather(*active,return_exceptions=True)
+        self.assertTrue(first.cancelled());self.assertEqual(active,set())
+
     def test_empty_cookie_state_not_resurrected(self):
         src=SOURCE.read_text()
         self.assertIn('"session_cookies" in entry.data',src)
@@ -50,7 +81,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_per_entry_task_and_exception_protection(self):
         src=SOURCE.read_text()
-        self.assertIn('entry.async_on_unload(task.cancel)',src)
+        self.assertIn('entry.async_on_unload(async_track_time_change(',src)
+        self.assertNotIn('while True:',src)
         self.assertIn('except asyncio.CancelledError:',src)
         self.assertNotIn('global_scheduled_task_running',src)
         self.assertIn('next scheduled tick remains active',src)
