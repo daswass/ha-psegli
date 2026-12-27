@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.14
+
+- Accept independently bounded, later-starting export channels in paired hourly charts. Preserve all measured imports and only observed export coverage; never invent zero exports before coverage begins.
+- Validate each direction's hourly continuity and inactive tariff evidence independently. Ambiguous zero-only unequal channels, internal gaps, duplicates, non-finite data and DST ambiguity still fail closed.
+- Show a useful Home Assistant service error for rejected chart/window data instead of an unknown error. Earlier committed windows remain committed when a later window fails.
+- Integration-only update; automation app remains 2.4.13. Historical repair requires an explicit rerun after installation; this release does not automatically backfill.
+
 ## 2.4.13
 
 - Add a local saved-session inspection endpoint returning allowlisted cookie metadata and storage counts only. No cookie/storage values, arbitrary names, provider URLs, or page contents are returned.

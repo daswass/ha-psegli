@@ -110,3 +110,42 @@ class PairedColumnsTest(unittest.TestCase):
         usage["data"] *= 2
         with self.assertRaises(ValueError):
             self.parse(usage, export)
+
+class SparseExportColumnsTest(unittest.TestCase):
+    meter = PairedColumnsTest.meter
+    marker = PairedColumnsTest.marker
+    column = PairedColumnsTest.column
+    parse = PairedColumnsTest.parse
+    def test_later_export_start_keeps_earlier_import_without_export_zeroes(self):
+        usage=self.column('Off-Peak',[2,3,4,5])
+        export=self.column('Off-Peak',[0,0,0,0]);export['data']=export['data'][2:]
+        for columns in [(usage,export),(export,usage)]:
+            result=self.parse(*columns)
+            self.assertEqual(result['psegli:off_peak_usage'],[2,3,4,5])
+            self.assertEqual(result['psegli:off_peak_export'],[0,0])
+    def test_sparse_direction_inactive_tariff_uses_own_sibling(self):
+        off_u=self.column('Off-Peak',[2,None,3,None])
+        on_u=self.column('On-Peak',[None,4,None,5])
+        off_e=self.column('Off-Peak',[0,None,0,None]);off_e['data']=off_e['data'][2:]
+        on_e=self.column('On-Peak',[None,0,None,-1]);on_e['data']=on_e['data'][2:]
+        result=self.parse(off_u,off_e,on_u,on_e)
+        self.assertEqual(result['psegli:off_peak_usage'],[2,0,3,0])
+        self.assertEqual(result['psegli:on_peak_usage'],[0,4,0,5])
+        self.assertEqual(result['psegli:off_peak_export'],[0,0])
+        self.assertEqual(result['psegli:on_peak_export'],[0,1])
+    def test_export_internal_hole_still_fails(self):
+        usage=self.column('Off-Peak',[1,2,3]);export=self.column('Off-Peak',[0,0,0]);del export['data'][1]
+        with self.assertRaisesRegex(ValueError,'interior'):self.parse(usage,export)
+    def test_import_sibling_cannot_fill_unknown_export_hour(self):
+        off_u=self.column('Off-Peak',[1,None]);on_u=self.column('On-Peak',[None,2])
+        off_e=self.column('Off-Peak',[0,None]);on_e=self.column('On-Peak',[None,0]);on_e['data']=on_e['data'][:1]
+        with self.assertRaisesRegex(ValueError,'both tariffs'):self.parse(off_u,off_e,on_u,on_e)
+    def test_nonfinite_or_nonnumeric_channels_fail(self):
+        for value in [float('nan'),float('inf'),'1',True]:
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                self.parse(self.column('Off-Peak',[value]),self.column('Off-Peak',[0]))
+
+    def test_allzero_unequal_coverage_is_ambiguous_in_either_order(self):
+        first=self.column('Off-Peak',[0,0]);second=self.column('Off-Peak',[0,0]);second['data']=second['data'][1:]
+        for pair in [(first,second),(second,first)]:
+            with self.assertRaisesRegex(ValueError,'Ambiguous'):self.parse(*pair)

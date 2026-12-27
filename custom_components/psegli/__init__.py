@@ -11,7 +11,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import DOMAIN, CONF_USERNAME, CONF_PASSWORD, CONF_COOKIE, CONF_MFA_METHOD
@@ -119,6 +119,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         imported = await async_import_usage(hass, chart, exports_only=exports_only)
                     for statistic_id, count in imported.items():
                         counts[statistic_id] = counts.get(statistic_id, 0) + count
+            except ValueError as err:
+                raise HomeAssistantError(f"PSEG statistics update stopped: {err}") from err
             finally:
                 persist_session(current_client)
             _LOGGER.info("PSEG statistics committed (days_back=%d): %s", days_back, counts)
