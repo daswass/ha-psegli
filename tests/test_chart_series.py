@@ -46,3 +46,67 @@ class ChartSeriesTest(unittest.TestCase):
             PSEGLIClient._parse_data(None, {}, {"Data": {"series": [{
                 "name": "Meter - Off-Peak", "data": [{"x": 1794614400000, "y": None}]
             }]}})
+
+
+class PairedColumnsTest(unittest.TestCase):
+    meter = "Meter #123 (194)"
+    marker = "Meter #123g (194)"
+
+    def column(self, tariff, values):
+        return {"type": "column", "name": f"{self.meter} - {tariff}",
+                "data": [{"x": 1794614400000 + i * 3600000, "y": value}
+                         for i, value in enumerate(values)]}
+
+    def parse(self, *columns):
+        from chart_client.statistics import directional_points
+        series = [{"name": self.marker, "type": "column", "data": []}, *columns]
+        parsed = PSEGLIClient._parse_data(None, {}, {"Data": {"series": series}})
+        return {key: [value for _, value in points]
+                for key, points in directional_points(parsed["chart_data"]).items()}
+
+    def test_weekend_zero_export_does_not_erase_import(self):
+        for pair in (([2, 3], [0, 0]), ([0, 0], [2, 3]), ([0, 0], [0, 0])):
+            self.assertEqual(self.parse(*(self.column("Off-Peak", v) for v in pair),
+                                        self.column("On-Peak", []), self.column("On-Peak", [])),
+                             {"psegli:off_peak_usage": [sum(v) for v in zip(*pair)],
+                              "psegli:off_peak_export": [0, 0]})
+
+    def test_inactive_tariff_preserves_hours_and_gross_flows(self):
+        self.assertEqual(self.parse(
+            self.column("Off-Peak", [2, None, 1]),
+            self.column("Off-Peak", [-0.1, None, 0]),
+            self.column("On-Peak", [None, 0, None]),
+            self.column("On-Peak", [None, 4, None])),
+            {"psegli:off_peak_usage": [2, 0, 1], "psegli:off_peak_export": [0.1, 0, 0],
+             "psegli:on_peak_usage": [0, 4, 0], "psegli:on_peak_export": [0, 0, 0]})
+
+    def test_reject_unexplained_or_inconsistent_pairs(self):
+        for first, second in (([None], [None]), ([2], [None]), ([2], [1]),
+                              ([2], [0, 0]), ([1, -1], [0, 0])):
+            with self.subTest(first=first, second=second), self.assertRaises(ValueError):
+                self.parse(self.column("Off-Peak", first), self.column("Off-Peak", second))
+
+    def test_require_matching_generation_marker(self):
+        self.marker = "Meter #999g (194)"
+        with self.assertRaises(ValueError):
+            self.parse(self.column("Off-Peak", [2]), self.column("Off-Peak", [0]))
+
+    def test_missing_hour_requires_same_meter_and_timestamp(self):
+        for meter, shift in (("Meter #456 (194)", 0), (self.meter, 3600000)):
+            off = [self.column("Off-Peak", [None]) for _ in range(2)]
+            on = [self.column("On-Peak", [v]) for v in (1, 0)]
+            for item in on:
+                item["name"] = meter + " - On-Peak"
+                item["data"][0]["x"] += shift
+            with self.assertRaises(ValueError):
+                self.parse({"type": "column", "name": "Meter #456g (194)", "data": []},
+                           *off, *on)
+
+    def test_duplicate_hour_or_generation_label_is_rejected(self):
+        usage = self.column("Off-Peak", [1])
+        export = self.column("Off-Peak", [0])
+        with self.assertRaises(ValueError):
+            self.parse(usage, export, dict(export, name=self.marker + " - Off-Peak"))
+        usage["data"] *= 2
+        with self.assertRaises(ValueError):
+            self.parse(usage, export)
