@@ -158,26 +158,29 @@ async def _login_mfa_locked(request: MfaRequest):
             success=False,
             error="No MFA session in progress. Call POST /login first, then provide the code from your email or phone here."
         )
+    browser = _mfa_session
     try:
         logger.info("Completing MFA with provided code")
-        cookies = await _mfa_session.continue_after_mfa(request.code)
-        await _mfa_session.cleanup()
-        _mfa_session = None
+        cookies = await browser.continue_after_mfa(request.code)
         
         if cookies:
             logger.info("MFA successful, cookies obtained")
             return LoginResponse(success=True, cookies=cookies)
         else:
-            return LoginResponse(success=False, error="MFA verification failed - code may be invalid or expired")
+            failure = getattr(browser, "mfa_failure", None)
+            if failure in {"post_mfa_navigation", "post_mfa_readiness"}:
+                error = "Verification completed, but the authenticated energy dashboard was not ready. Start a new login to retry."
+            else:
+                error = "Verification did not complete. Check the code or provider availability, then start a new login."
+            return LoginResponse(success=False, error=error)
     except Exception as e:
         logger.error("MFA error (%s)", type(e).__name__)
-        if _mfa_session:
-            try:
-                await _mfa_session.cleanup()
-            except Exception:
-                pass
-            _mfa_session = None
         return LoginResponse(success=False, error="Authentication operation failed")
+    finally:
+        # Every completed/failed/cancelled attempt releases its browser. Never
+        # retain an authenticated page indefinitely or resubmit an OTP silently.
+        _mfa_session = None
+        await browser.cleanup()
 
 @app.post("/login-form", response_model=LoginResponse)
 async def login_form(

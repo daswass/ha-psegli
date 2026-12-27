@@ -49,6 +49,7 @@ class PSEGAutoLogin:
         self.exceptional_dashboard_data = None
         self.target_cookies = []
         self.failure_stage = "initialization"
+        self.mfa_failure = None
         self.fresh = False
         self.resume_diagnostics = {}
         self.state_path = Path("/data/sessions") / (hashlib.sha256(email.strip().lower().encode()).hexdigest() + ".json")
@@ -80,9 +81,12 @@ class PSEGAutoLogin:
     async def capture_verified_session(self) -> bool:
         """Validate dashboard structure before exporting or persisting credentials."""
         target = urlparse(self.page.url)
-        if target.hostname != "mysmartenergy.psegliny.com" or target.path.rstrip("/") != "/Dashboard":
+        if (target.scheme != "https" or target.hostname != "mysmartenergy.psegliny.com"
+                or target.port not in (None, 443) or target.username is not None
+                or target.path.rstrip("/") != "/Dashboard"):
             return False
-        if not await self.page.locator('input[name="__RequestVerificationToken"]').count():
+        token = self.page.locator('input[name="__RequestVerificationToken"]').first
+        if not await token.count() or not (await token.input_value(timeout=1000)).strip():
             return False
         cookies = await self.context.cookies([self.final_dashboard])
         if not any(c["name"] == "MM_SID" and c["value"] for c in cookies):
@@ -106,6 +110,25 @@ class PSEGAutoLogin:
             if os.path.exists(temp):
                 os.unlink(temp)
         return True
+
+    async def wait_for_verified_dashboard(self, timeout=20) -> bool:
+        """Wait for authentication evidence, not an idle analytics network.
+
+        Only read-only verification is retried. Never resubmit forms or navigate
+        on a timeout, and never persist a URL-only or partially loaded session.
+        """
+        async def verify():
+            while True:
+                if await self.capture_verified_session():
+                    return True
+                await asyncio.sleep(0.25)
+
+        self.failure_stage = "energy_dashboard_readiness"
+        try:
+            return await asyncio.wait_for(verify(), timeout=timeout)
+        except asyncio.TimeoutError:
+            _LOGGER.warning("Dashboard authentication evidence not ready")
+            return False
 
     def saved_session_metadata(self):
         """Allowlisted metadata only; never return identity-bearing values/keys."""
@@ -167,9 +190,9 @@ class PSEGAutoLogin:
             # Existing saved-state-only flow: diagnostics do not add navigation,
             # submit forms, click verification factors, or request credentials.
             self.resume_diagnostics["stage"] = "account_energy_redirect"
-            await self.page.goto(self.mysmartenergy_redirect, wait_until="networkidle", timeout=20000)
+            await self.page.goto(self.mysmartenergy_redirect, wait_until="domcontentloaded", timeout=20000)
             self.resume_diagnostics["redirect_location"] = self.safe_page_location()
-            result = await self.capture_verified_session()
+            result = await self.wait_for_verified_dashboard()
             self.resume_diagnostics["result"] = "authenticated" if result else "not_authenticated"
             return result
         except Exception as exc:
@@ -412,7 +435,7 @@ class PSEGAutoLogin:
             # Step 2: Navigate to PSEG main site
             _LOGGER.info("🏠 Step 2: Navigating to PSEG main site...")
             await self.page.goto(self.pseg_main_url, wait_until='domcontentloaded')
-            await self.page.wait_for_load_state('networkidle')
+            await self.page.wait_for_load_state('domcontentloaded', timeout=10000)
             
             _LOGGER.info("✅ PSEG main site loaded")
             
@@ -429,8 +452,8 @@ class PSEGAutoLogin:
             
             # Wait for login page to load
             try:
-                await self.page.wait_for_url(lambda url: "id.myaccount.psegliny.com" in url, timeout=15000)
-                await self.page.wait_for_load_state('networkidle')
+                await self.page.wait_for_url(lambda url: "id.myaccount.psegliny.com" in url, wait_until="domcontentloaded", timeout=15000)
+                await self.page.wait_for_load_state('domcontentloaded', timeout=10000)
                 _LOGGER.info("✅ Login page loaded")
             except Exception as e:
                 _LOGGER.warning("Browser operation failed (details suppressed)")
@@ -640,8 +663,8 @@ class PSEGAutoLogin:
             
             try:
                 # Wait for redirect to dashboard
-                await self.page.wait_for_url(lambda url: "myaccount.psegliny.com/dashboards" in url, timeout=25000)
-                await self.page.wait_for_load_state('networkidle')
+                await self.page.wait_for_url(lambda url: "myaccount.psegliny.com/dashboards" in url, wait_until="domcontentloaded", timeout=25000)
+                await self.page.wait_for_load_state('domcontentloaded', timeout=10000)
                 _LOGGER.info("✅ Dashboard loaded")
             except Exception as e:
                 # Check if we're still on the login/OAuth page (login failed)
@@ -730,11 +753,11 @@ class PSEGAutoLogin:
             # Wait for MySmartEnergy dashboard - use more robust navigation approach
             try:
                 # First try to wait for the URL change
-                await self.page.wait_for_url(lambda url: "mysmartenergy.psegliny.com/Dashboard" in url, timeout=20000)
+                await self.page.wait_for_url(lambda url: "mysmartenergy.psegliny.com/Dashboard" in url, wait_until="domcontentloaded", timeout=20000)
             except Exception as e:
                 _LOGGER.warning("Browser operation failed (details suppressed)")
                 # Fallback: wait for any navigation to complete and check current URL
-                await self.page.wait_for_load_state('networkidle', timeout=20000)
+                await self.page.wait_for_load_state('domcontentloaded', timeout=20000)
                 
                 # Check if we're on the right page
                 current_url = self.page.url
@@ -742,7 +765,6 @@ class PSEGAutoLogin:
                     # Try to navigate directly if we're not on the right page
                     await self.page.goto(self.final_dashboard, wait_until='domcontentloaded', timeout=20000)
             
-            await self.page.wait_for_load_state('networkidle', timeout=10000)
             
             _LOGGER.info("✅ MySmartEnergy Dashboard loaded")
             
@@ -752,7 +774,7 @@ class PSEGAutoLogin:
             # Wait a moment for any additional requests to complete
             await asyncio.sleep(3.0)
             
-            if not await self.capture_verified_session():
+            if not await self.wait_for_verified_dashboard():
                 return False
 
             _LOGGER.info("✅ Realistic browsing pattern completed successfully")
@@ -768,6 +790,8 @@ class PSEGAutoLogin:
         Browser must still be on the MFA challenge page.
         """
         try:
+            self.mfa_failure = "mfa_submission"
+            self.failure_stage = "mfa_submission"
             _LOGGER.info("📝 Entering MFA code...")
             # Wait for code input - check main frame and iframes (Okta may use iframe)
             mfa_input_selectors = [
@@ -858,9 +882,13 @@ class PSEGAutoLogin:
                 await mfa_input.press("Enter")
             
             await asyncio.sleep(2.0)  # Let form submit
+            self.mfa_failure = "mfa_not_completed"
+            self.failure_stage = "mfa_dashboard_navigation"
             _LOGGER.info("🔄 Waiting for dashboard after MFA...")
-            await self.page.wait_for_url(lambda url: "myaccount.psegliny.com/dashboards" in url, timeout=25000)
-            await self.page.wait_for_load_state('networkidle')
+            await self.page.wait_for_url(lambda url: "myaccount.psegliny.com/dashboards" in url, wait_until="domcontentloaded", timeout=25000)
+            self.mfa_failure = "post_mfa_navigation"
+            self.failure_stage = "post_mfa_navigation"
+            await self.page.wait_for_load_state('domcontentloaded', timeout=10000)
             _LOGGER.info("✅ Dashboard loaded after MFA")
             
             # Continue from Step 5 (exceptional dashboard)
@@ -897,17 +925,14 @@ class PSEGAutoLogin:
                     _LOGGER.warning("Browser operation failed (details suppressed)")
                     await self.page.goto(self.mysmartenergy_redirect, wait_until='domcontentloaded', timeout=20000)
             
-            await self.page.wait_for_url(lambda url: "mysmartenergy.psegliny.com/Dashboard" in url, timeout=20000)
-            await self.page.wait_for_load_state('networkidle', timeout=10000)
-            await asyncio.sleep(3.0)
-            
-            if not await self.capture_verified_session():
+            await self.page.wait_for_url(lambda url: "mysmartenergy.psegliny.com/Dashboard" in url, wait_until="domcontentloaded", timeout=20000)
+            self.mfa_failure = "post_mfa_readiness"
+            if not await self.wait_for_verified_dashboard():
                 return None
+            self.mfa_failure = None
             return self.format_cookies_for_api()
         except Exception as e:
-            _LOGGER.error("MFA continuation failed (%s)", type(e).__name__)
-            import traceback
-            _LOGGER.debug("MFA continuation error details suppressed")
+            self.log_safe_failure(e)
             return None
     
     def format_cookies_for_api(self) -> str:
@@ -972,13 +997,12 @@ class PSEGAutoLogin:
     
     async def cleanup(self):
         """Clean up browser resources."""
-        try:
-            if self.browser:
-                await self.browser.close()
-            if self.playwright:
-                await self.playwright.stop()
-        except Exception as e:
-            _LOGGER.warning("Browser operation failed (details suppressed)")
+        for resource, method in [(self.browser, "close"), (self.playwright, "stop")]:
+            if resource is not None:
+                try:
+                    await asyncio.wait_for(getattr(resource, method)(), timeout=5)
+                except Exception:
+                    _LOGGER.warning("Browser cleanup failed (details suppressed)")
 
 # API Endpoints for Home Assistant integration
 async def get_pseg_cookies(email: str, password: str) -> Optional[str]:
