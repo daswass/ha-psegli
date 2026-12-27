@@ -22,7 +22,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import DOMAIN, CONF_USERNAME, CONF_PASSWORD, CONF_COOKIE, CONF_MFA_METHOD
 from .psegli import InvalidAuth, PSEGLIClient
-from .auto_login import get_fresh_cookies, complete_mfa_login, check_addon_health, MFA_REQUIRED
+from .auto_login import get_fresh_cookies, complete_mfa_login, check_addon_health, MFA_REQUIRED, resume_saved_session
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -387,6 +387,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async_enter_mfa_code
     )
     
+    renewal_lock = asyncio.Lock()
+
     # Set up scheduled cookie refresh at XX:00 and XX:30
     async def async_scheduled_cookie_refresh() -> None:
         """Refresh data using the saved session; never send unattended MFA codes."""
@@ -397,12 +399,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await current_client.test_connection()
         except InvalidAuth:
             persist_session(current_client)
+            # Bounded to one saved-state-only attempt per scheduled tick. Never
+            # call /login here; an expired IdP must require an explicit user action.
+            if not renewal_lock.locked():
+                async with renewal_lock:
+                    cookies = await resume_saved_session(entry.data.get(CONF_USERNAME, ""))
+                    if cookies:
+                        current_client.update_cookie(cookies)
+                        try:
+                            await current_client.test_connection()
+                        except Exception:
+                            persist_session(current_client)
+                        else:
+                            hass.config_entries.async_update_entry(entry, data={
+                                **entry.data, CONF_COOKIE: cookies,
+                                "session_cookie_source": cookies,
+                                "session_cookies": current_client.export_session(),
+                                "session_bootstrap_names": list(current_client._bootstrap_names)})
+                            await hass.services.async_call("persistent_notification", "dismiss",
+                                {"notification_id": "psegli_auth_required"})
+                            await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
+                            return
             _LOGGER.warning("PSEG session expired; manual reauthentication required. "
                             "Scheduled login skipped to avoid repeated MFA messages.")
             await hass.services.async_call(
                 "persistent_notification", "create",
                 {"title": "PSEG authentication required",
-                 "message": "The saved session expired. Use PSEG Long Island Configure "
+                 "message": "Saved-session renewal could not authenticate. Use PSEG Long Island Configure "
                             "or refresh_cookie once to sign in. No verification code "
                             "has been requested by this scheduled update.",
                  "notification_id": "psegli_auth_required"},
@@ -414,35 +437,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         persist_session(current_client)
         await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
 
-    # Use standard Home Assistant approach: refresh cookies at XX:00 and XX:30
-    async def refresh_cookies_scheduled():
-        """Refresh cookies at scheduled times (XX:00 and XX:30)."""
-        while True:
-            now = datetime.now()
-            
-            if now.minute < 30:
-                next_refresh = now.replace(minute=30, second=0, microsecond=0)
-            else:
-                # Next refresh at XX:00 (next hour)
-                next_refresh = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
-            
-            wait_seconds = (next_refresh - now).total_seconds()
-            _LOGGER.debug("Next scheduled cookie refresh at %s (in %.0f seconds)", 
-                         next_refresh.strftime("%H:%M"), wait_seconds)
-            
-            await asyncio.sleep(wait_seconds)
-            
-            try:
-                await async_scheduled_cookie_refresh()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                _LOGGER.exception("PSEG scheduled update failed; next scheduled tick remains active")
-    
-    # The task belongs to this entry and is always cancelled when it unloads.
-    task = hass.async_create_task(refresh_cookies_scheduled())
-    hass.data[DOMAIN].setdefault("scheduled_tasks", {})[entry.entry_id] = task
-    entry.async_on_unload(task.cancel)
+    from homeassistant.helpers.event import async_track_time_change
+
+    async def scheduled_tick(now):
+        try:
+            await async_scheduled_cookie_refresh()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("PSEG scheduled update failed; next scheduled tick remains active")
+
+    entry.async_on_unload(async_track_time_change(
+        hass, scheduled_tick, minute=[0, 30], second=0))
     _LOGGER.info("PSEG session safety active: unattended credential login disabled")
 
     return True

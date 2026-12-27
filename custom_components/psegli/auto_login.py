@@ -185,3 +185,20 @@ async def complete_mfa_login(code: str) -> Optional[str]:
     except Exception as exc:
         logger.error("Failed to complete MFA at %s: %s", base_url, exc)
         return None
+
+
+async def resume_saved_session(username: str) -> Optional[str]:
+    """Ask only the explicit no-credentials/no-MFA browser resume endpoint."""
+    base_url = await get_addon_base_url()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(f"{base_url}/session/resume",
+                                    json={"username": username},
+                                    timeout=aiohttp.ClientTimeout(total=90)) as response:
+                if response.status != 200:
+                    return None
+                result = await response.json()
+                return result.get("cookies") if result.get("success") else None
+    except Exception:
+        logger.warning("Saved-session renewal unavailable; no credential login attempted")
+        return None

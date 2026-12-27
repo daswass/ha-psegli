@@ -49,6 +49,28 @@ async def health_check():
     """Health check endpoint."""
     return {"status": "healthy", "service": "psegli-automation"}
 
+class ResumeRequest(BaseModel):
+    # Account identifier only; this endpoint never accepts credentials or OTP.
+    username: str
+
+@app.post("/session/resume", response_model=LoginResponse)
+async def resume_session(request: ResumeRequest):
+    """Saved-state-only SSO: no credential form, no code delivery, no MFA fallback."""
+    async with _auth_lock:
+        if _mfa_session is not None:
+            return LoginResponse(success=False, error="Verification pending; resume skipped")
+        browser = PSEGAutoLogin(email=request.username, password="", headless=not HEADED)
+        try:
+            if not browser.load_storage_state():
+                return LoginResponse(success=False, error="No saved identity; manual authentication required")
+            if await browser.setup_browser() and await browser.try_saved_session():
+                return LoginResponse(success=True, cookies=browser.format_cookies_for_api())
+            return LoginResponse(success=False, error="Saved identity cannot authenticate; no verification requested")
+        except Exception:
+            return LoginResponse(success=False, error="Saved session unavailable; no verification requested")
+        finally:
+            await browser.cleanup()
+
 @app.post("/login", response_model=LoginResponse)
 async def login(request: LoginRequest):
     async with _auth_lock:

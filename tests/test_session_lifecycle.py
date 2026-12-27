@@ -17,7 +17,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         client = types.SimpleNamespace(test_connection=AsyncMock(side_effect=InvalidAuth()))
         service=AsyncMock(); login=AsyncMock()
         h=types.SimpleNamespace(data={'psegli':{'e':client}},services=types.SimpleNamespace(async_call=service))
-        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e'), DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),get_fresh_cookies=login,persist_session=MagicMock())
+        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e',data={}), CONF_USERNAME='username', DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),get_fresh_cookies=login,persist_session=MagicMock(),renewal_lock=__import__("asyncio").Lock(),resume_saved_session=AsyncMock(return_value=None))
         fn=extract('async_scheduled_cookie_refresh',env)
         await fn();await fn()
         login.assert_not_called()
@@ -50,7 +50,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_per_entry_task_and_exception_protection(self):
         src=SOURCE.read_text()
-        self.assertIn('entry.async_on_unload(task.cancel)',src)
+        self.assertIn('entry.async_on_unload(async_track_time_change(',src)
+        self.assertNotIn('while True:',src)
         self.assertIn('except asyncio.CancelledError:',src)
         self.assertNotIn('global_scheduled_task_running',src)
         self.assertIn('next scheduled tick remains active',src)
