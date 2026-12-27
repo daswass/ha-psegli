@@ -126,6 +126,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Create client (cookie may be empty if MFA pending - enter_mfa_code will update it)
     client = PSEGLIClient(cookie or "")
+    if (entry.data.get("session_cookies")
+            and entry.data.get("session_cookie_source") == cookie):
+        client.restore_session(entry.data["session_cookies"])
+        client._bootstrap_names = set(entry.data.get("session_bootstrap_names", []))
     hass.data[DOMAIN][entry.entry_id] = client
     
     # Test connection only when we have a cookie (skip when MFA pending)
@@ -149,6 +153,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Listen for config changes (when user updates cookie via options)
     entry.async_on_unload(entry.add_update_listener(async_update_options))
     
+    def persist_session(current_client):
+        state = current_client.export_session()
+        if state != entry.data.get("session_cookies"):
+            hass.config_entries.async_update_entry(entry, data={**entry.data, "session_cookies": state, "session_cookie_source": current_client.cookie, "session_bootstrap_names": list(current_client._bootstrap_names)})
+
     # Register manual service for backfilling
     async def async_update_statistics_manual(call: Any) -> None:
         """Manually update statistics table with PSEG data (for backfilling)."""
@@ -161,6 +170,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             
             # Get fresh data from PSEG with the specified days_back
             historical_data = await current_client.get_usage_data(days_back=days_back)
+            persist_session(current_client)
             
             if "chart_data" in historical_data:
                 await _process_chart_data(hass, historical_data["chart_data"])
@@ -237,13 +247,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         coordinator.client.update_cookie(cookie_string)
                         _LOGGER.debug("✅ Updated coordinator client cookie")
                 
-                _LOGGER.debug("✅ Updated client cookie: %s", cookie_string[:50] + "..." if len(cookie_string) > 50 else cookie_string)
                 _LOGGER.debug("✅ Updated client session headers")
                 
                 # Update the config entry
                 hass.config_entries.async_update_entry(
                     entry,
-                    data={**entry.data, CONF_COOKIE: cookie_string},
+                    data={**entry.data, CONF_COOKIE: cookie_string, "session_cookies": current_client.export_session(), "session_cookie_source": cookie_string, "session_bootstrap_names": list(current_client._bootstrap_names)},
                 )
                 
                 _LOGGER.debug("✅ Updated config entry with new cookie")
@@ -322,7 +331,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if cookies:
             hass.config_entries.async_update_entry(
                 entry,
-                data={**entry.data, CONF_COOKIE: cookies},
+                data={**entry.data, CONF_COOKIE: cookies, "session_cookies": []},
             )
             if entry.entry_id in hass.data.get(DOMAIN, {}):
                 current_client = hass.data[DOMAIN][entry.entry_id]
@@ -396,6 +405,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception:
             _LOGGER.warning("PSEG session check failed; not starting another login")
             return
+        persist_session(current_client)
         await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
 
     # Use standard Home Assistant approach: refresh cookies at XX:00 and XX:30
@@ -716,6 +726,7 @@ async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
     cookie = entry.data.get(CONF_COOKIE, "")
     if client is not None and cookie != client.cookie:
         client.update_cookie(cookie)
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "session_cookies": client.export_session(), "session_cookie_source": cookie, "session_bootstrap_names": list(client._bootstrap_names)})
         _LOGGER.debug("Applied updated PSEG session to running client")
 
 
@@ -739,4 +750,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_remove(DOMAIN, "refresh_cookie")
     hass.services.async_remove(DOMAIN, "enter_mfa_code")
     
-    return True 
+    return True

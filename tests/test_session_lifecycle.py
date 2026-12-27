@@ -24,8 +24,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.await_count,2)
         self.assertEqual(service.call_args.args[2]['notification_id'],'psegli_auth_required')
     async def test_changed_options_cookie_applied_once(self):
-        c=types.SimpleNamespace(cookie='old',update_cookie=MagicMock())
-        h=types.SimpleNamespace(data={'psegli':{'e':c}})
+        c=types.SimpleNamespace(cookie='old',update_cookie=MagicMock(),export_session=MagicMock(return_value=[]),_bootstrap_names=set())
+        h=types.SimpleNamespace(data={'psegli':{'e':c}},config_entries=types.SimpleNamespace(async_update_entry=MagicMock()))
         e=types.SimpleNamespace(entry_id='e',data={'cookie':'new'})
         env=dict(HomeAssistant=object,ConfigEntry=object,DOMAIN='psegli',CONF_COOKIE='cookie',_LOGGER=MagicMock())
         fn=extract('async_update_options',env,False)

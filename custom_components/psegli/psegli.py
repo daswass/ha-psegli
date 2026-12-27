@@ -6,6 +6,8 @@ from typing import Any, Dict, Optional, List
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
+from http.cookies import SimpleCookie
+from requests.cookies import create_cookie
 
 import requests
 from bs4 import BeautifulSoup
@@ -24,7 +26,6 @@ class PSEGLIClient:
         self.cookie = cookie
         self.session = requests.Session()
         self.session.headers.update({
-            "Cookie": cookie,
             "Referer": "https://mysmartenergy.psegliny.com/Dashboard",
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -40,11 +41,65 @@ class PSEGLIClient:
             "Sec-Gpc": "1"
         })
 
+        self._bootstrap_names = set()
+        self.session.hooks["response"].append(self._reconcile_bootstrap)
+        self.update_cookie(cookie)
+
     def update_cookie(self, new_cookie: str) -> None:
         """Update the cookie in this client instance."""
+        self.session.cookies.clear()
+        parsed = SimpleCookie()
+        parsed.load(new_cookie)
+        self._bootstrap_names = set(parsed)
+        for name, item in parsed.items():
+            self.session.cookies.set_cookie(create_cookie(name, item.value,
+                domain="mysmartenergy.psegliny.com", path="/", secure=True))
         self.cookie = new_cookie
-        self.session.headers.update({"Cookie": new_cookie})
-        _LOGGER.debug("Updated client cookie to: %s", new_cookie[:50] + "..." if len(new_cookie) > 50 else new_cookie)
+
+    def _reconcile_bootstrap(self, response, **kwargs):
+        """Remove only raw-header bootstrap cookies when Set-Cookie replaces them.
+
+        Parse raw headers too: CookieJar omits deletion cookies from response.cookies.
+        Requests itself retains all subsequent domain/path/expiry semantics.
+        """
+        host = urlparse(response.url).hostname
+        if host != "mysmartenergy.psegliny.com":
+            return response
+        raw = getattr(response.raw, "headers", None)
+        headers = raw.getlist("Set-Cookie") if raw is not None else []
+        for header in headers:
+            parsed = SimpleCookie()
+            parsed.load(header)
+            for name, item in parsed.items():
+                domain = (item["domain"] or host).lstrip(".").lower()
+                path = item["path"] or "/"
+                if (name in self._bootstrap_names and path == "/"
+                        and (host == domain or host.endswith("." + domain))
+                        and domain in {host, "psegliny.com"}):
+                    try:
+                        self.session.cookies.clear(host, "/", name)
+                    except KeyError:
+                        pass
+                    self._bootstrap_names.discard(name)
+        return response
+
+    def export_session(self):
+        """JSON-safe scoped cookie state for HA private config-entry storage."""
+        return [dict(name=c.name, value=c.value, domain=c.domain, path=c.path,
+                     secure=c.secure, expires=c.expires, rest=c._rest,
+                     domain_specified=c.domain_specified,
+                     domain_initial_dot=c.domain_initial_dot)
+                for c in self.session.cookies]
+
+    def restore_session(self, state):
+        self.session.cookies.clear()
+        self._bootstrap_names.clear()
+        for item in state:
+            c = create_cookie(**{k:v for k,v in item.items()
+                                if k not in {"domain_specified", "domain_initial_dot"}})
+            c.domain_specified = item.get("domain_specified", True)
+            c.domain_initial_dot = item.get("domain_initial_dot", False)
+            self.session.cookies.set_cookie(c)
 
     def _test_connection_sync(self) -> bool:
         """Test the connection to PSEG (synchronous)."""

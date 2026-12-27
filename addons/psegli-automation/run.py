@@ -26,10 +26,12 @@ if HEADED:
 
 # Store in-progress MFA session (single session at a time)
 _mfa_session: Optional[PSEGAutoLogin] = None
+_auth_lock = asyncio.Lock()
 
 class LoginRequest(BaseModel):
     username: str
     password: str
+    restart: bool = False  # Explicitly discard a pending verification only on request
     mfa_code: Optional[str] = None  # If provided, used when MFA challenge appears
     mfa_method: Optional[str] = "sms"  # "email" or "sms" - which method to use for code delivery
 
@@ -49,10 +51,18 @@ async def health_check():
 
 @app.post("/login", response_model=LoginResponse)
 async def login(request: LoginRequest):
+    async with _auth_lock:
+        return await _login_locked(request)
+
+async def _login_locked(request: LoginRequest):
     """Login to PSEG and return cookies. If MFA is required, returns mfa_required=true - then POST to /login/mfa with the code."""
     global _mfa_session
     try:
-        logger.info(f"Login attempt for user: {request.username}")
+        logger.info("PSEG login requested")
+        if _mfa_session and not request.restart:
+            if _mfa_session.email != request.username:
+                return LoginResponse(success=False, error="Another account has verification pending")
+            return LoginResponse(success=False, mfa_required=True, error="Verification already pending; submit its code or explicitly restart")
         
         # Clear any stale MFA session
         if _mfa_session:
@@ -89,11 +99,15 @@ async def login(request: LoginRequest):
             return LoginResponse(success=False, error="Login failed")
             
     except Exception as e:
-        logger.error(f"Login error: {e}")
-        return LoginResponse(success=False, error=str(e))
+        logger.error("Login error (%s)", type(e).__name__)
+        return LoginResponse(success=False, error="Authentication operation failed")
 
 @app.post("/login/mfa", response_model=LoginResponse)
 async def login_mfa(request: MfaRequest):
+    async with _auth_lock:
+        return await _login_mfa_locked(request)
+
+async def _login_mfa_locked(request: MfaRequest):
     """Complete login after MFA - provide the verification code from your email or SMS."""
     global _mfa_session
     if not _mfa_session:
@@ -113,14 +127,14 @@ async def login_mfa(request: MfaRequest):
         else:
             return LoginResponse(success=False, error="MFA verification failed - code may be invalid or expired")
     except Exception as e:
-        logger.error(f"MFA error: {e}")
+        logger.error("MFA error (%s)", type(e).__name__)
         if _mfa_session:
             try:
                 await _mfa_session.cleanup()
             except Exception:
                 pass
             _mfa_session = None
-        return LoginResponse(success=False, error=str(e))
+        return LoginResponse(success=False, error="Authentication operation failed")
 
 @app.post("/login-form", response_model=LoginResponse)
 async def login_form(
