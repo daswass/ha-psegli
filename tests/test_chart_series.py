@@ -40,3 +40,9 @@ class ChartSeriesTest(unittest.TestCase):
         series = [{"name": name, "type": "column", "data": [{"x": 1794614400000, "y": 2}]}]
         parsed = PSEGLIClient._parse_data(None, {}, {"Data": {"series": series}})
         self.assertEqual(parsed["chart_data"][name]["latest_value"], 2)
+
+    def test_null_energy_is_not_silently_replaced_with_zero(self):
+        with self.assertRaises(ValueError):
+            PSEGLIClient._parse_data(None, {}, {"Data": {"series": [{
+                "name": "Meter - Off-Peak", "data": [{"x": 1794614400000, "y": None}]
+            }]}})
