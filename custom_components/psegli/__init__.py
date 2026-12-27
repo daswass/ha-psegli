@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytz
+import voluptuous as vol
 
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
@@ -27,6 +28,11 @@ from .auto_login import get_fresh_cookies, complete_mfa_login, check_addon_healt
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = []
+
+REFRESH_COOKIE_SCHEMA = vol.Schema({
+    vol.Optional("fresh", default=False): vol.Boolean(),
+    vol.Optional("restart", default=False): vol.Boolean(),
+})
 
 async def get_last_cumulative_kwh(hass: HomeAssistant, statistic_id: str, before_timestamp: datetime) -> float:
     """Get the last recorded cumulative kWh for a given statistic_id BEFORE a specific timestamp."""
@@ -220,8 +226,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Attempt to get fresh cookies
             mfa_method = entry.data.get(CONF_MFA_METHOD, "sms")
             cookies = await get_fresh_cookies(username, password, mfa_method=mfa_method,
-                                              fresh=bool(call.data.get("fresh", False)),
-                                              restart=bool(call.data.get("restart", False)))
+                                              fresh=call.data.get("fresh", False),
+                                              restart=call.data.get("restart", False))
             
             if cookies == MFA_REQUIRED:
                 channel = "phone" if mfa_method == "sms" else "email"
@@ -322,7 +328,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(
         DOMAIN,
         "refresh_cookie",
-        async_refresh_cookie
+        async_refresh_cookie,
+        schema=REFRESH_COOKIE_SCHEMA,
     )
     
     async def async_enter_mfa_code(call: Any) -> None:

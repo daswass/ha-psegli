@@ -158,3 +158,18 @@ class NavigationRecovery(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs('browser_retention',level='ERROR') as logs:
             c.log_safe_failure(RuntimeError('secret-bearing-provider-url?token=do-not-log'))
         self.assertNotIn('do-not-log',' '.join(logs.output));self.assertIn('RuntimeError',' '.join(logs.output))
+
+class ServiceSchema(unittest.TestCase):
+    def test_false_string_never_becomes_restart_true(self):
+        import ast, voluptuous as vol
+        tree=ast.parse((ROOT/'custom_components/psegli/__init__.py').read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='REFRESH_COOKIE_SCHEMA' for t in n.targets))
+        scope={'vol':vol};exec(compile(ast.Module(body=[node],type_ignores=[]),'schema','exec'),scope)
+        schema=scope['REFRESH_COOKIE_SCHEMA']
+        self.assertEqual(schema({'fresh':'false','restart':'false'}),{'fresh':False,'restart':False})
+        self.assertEqual(schema({}),{'fresh':False,'restart':False})
+        self.assertEqual(schema({'fresh':True,'restart':'true'}),{'fresh':True,'restart':True})
+        with self.assertRaises(vol.Invalid):schema({'restart':'unclear'})
+        calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='async_register' and len(n.args)>1 and isinstance(n.args[1],ast.Constant) and n.args[1].value=='refresh_cookie']
+        self.assertEqual(len(calls),1)
+        self.assertTrue(any(k.arg=='schema' and isinstance(k.value,ast.Name) and k.value.id=='REFRESH_COOKIE_SCHEMA' for k in calls[0].keywords))
