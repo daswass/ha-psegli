@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.12 (unreleased; integration only)
+
+- Consolidate the useful parts of contributor PRs #18, #19, and #20 without reverting 2.4.11 authentication safeguards.
+- Preserve recorder mean/unit metadata and older-Core fallback; require a nonempty Dashboard verification token.
+- Add separate gross export statistics, explicit 28-day fetch windows, exports-only backfills, committed serialized imports, and date-specific New York timestamps.
+- Reconcile later cumulative rows immediately after historical corrections; reject missing recorded hours, null readings, out-of-window responses, and ambiguous/nonexistent DST labels rather than guessing.
+- No app/browser source changes or deployment in this PR. The app remains 2.4.11; a future integration release/tag v2.4.12 must be made only after review/merge.
+
 ## 2.4.11
 
 - Add optional fresh and restart fields to the manual psegli.refresh_cookie service. Fresh starts without loading local saved browser identity; it does not delete saved state or bypass provider credentials/MFA. Pending verification stays intact unless restart is explicitly requested.

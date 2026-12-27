@@ -13,6 +13,14 @@ update_statistics:
           max: 365
           step: 1
 
+    exports_only:
+      name: "Exports Only"
+      description: "Backfill exports without rewriting existing import statistics."
+      required: false
+      default: false
+      selector:
+        boolean: {}
+
 refresh_cookie:
   name: "Refresh PSEG Cookie"
   description: "Manually refresh the PSEG authentication cookie using the addon"
@@ -32,7 +40,7 @@ refresh_cookie:
 
 enter_mfa_code:
   name: "Enter PSEG MFA Code"
-  description: "Complete PSEG login by entering the verification code from your email or SMS. Call this after refresh_cookie or scheduled refresh indicates MFA is required."
+  description: "Complete PSEG login by entering the verification code from your email or SMS. Call this after an explicit refresh_cookie or configuration login requests MFA."
   fields:
     code:
       required: true
