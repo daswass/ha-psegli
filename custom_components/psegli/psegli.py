@@ -1,6 +1,8 @@
 """PSEG Long Island client."""
+from collections import defaultdict
 import json
 import logging
+import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional, List
 import asyncio
@@ -17,6 +19,82 @@ from .exceptions import InvalidAuth
 from .statistics import portal_timestamp
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _meter_columns(series: list) -> list:
+    """Resolve the portal's two chart formats before indexing by series name."""
+    measured = {s.get("name") for s in series
+                if s.get("type") == "areaspline" and s.get("data")}
+    markers = set()
+    columns = defaultdict(list)
+    result = []
+    for item in series:
+        name = item.get("name") or ""
+        if item.get("type") != "column":
+            result.append(item)
+        elif name in measured:
+            # Older charts include a same-name overlay for an areaspline.
+            continue
+        elif not item.get("data"):
+            markers.add(name)
+        elif name.endswith((" - Off-Peak", " - On-Peak")):
+            columns[name].append(item)
+        else:
+            result.append(item)
+
+    # New bidirectional charts leave the generation meter empty and put
+    # both signed channels under the consumption meter's tariff label.
+    pairs = {}
+    for name, group in columns.items():
+        if len(group) == 1:
+            result.extend(group)
+            continue
+        meter, tariff = name.rsplit(" - ", 1)
+        match = re.fullmatch(r"(Meter #\d+)( .*)?", meter)
+        if not match or len(group) != 2:
+            raise ValueError(f"Ambiguous meter columns for {name}")
+        generation = match[1] + "g" + (match[2] or "")
+        export_name = f"{generation} - {tariff}"
+        if generation not in markers or export_name in columns or export_name in measured:
+            raise ValueError(f"Cannot identify generation column for {name}")
+
+        channels = []
+        for item in group:
+            points = {}
+            for point in item["data"]:
+                if not isinstance(point, dict) or "x" not in point or "y" not in point:
+                    raise ValueError(f"Invalid hourly point in {name}")
+                if point["x"] in points:
+                    raise ValueError(f"Duplicate hour in {name}")
+                points[point["x"]] = point["y"]
+            channels.append(points)
+        usage, export = channels
+        if usage.keys() != export.keys() or any(
+            (usage[x] is None) != (export[x] is None) for x in usage
+        ):
+            raise ValueError(f"Misaligned meter columns for {name}")
+        # Infer direction across the entire series, independent of order.
+        # If both channels are all zero they are interchangeable.
+        for usage, export in (channels, channels[::-1]):
+            if (all(v is None or v >= 0 for v in usage.values())
+                    and all(v is None or v <= 0 for v in export.values())):
+                break
+        else:
+            raise ValueError(f"Conflicting energy directions for {name}")
+        pairs[meter, tariff] = (usage, export, export_name)
+
+    for (meter, tariff), (usage, export, export_name) in pairs.items():
+        other = "Off-Peak" if tariff == "On-Peak" else "On-Peak"
+        sibling = pairs.get((meter, other))
+        for x, value in usage.items():
+            if value is None and (not sibling or sibling[0].get(x) is None):
+                raise ValueError("Missing hourly energy in both tariffs")
+        # Keep inactive hours for cumulative recorder replacements.
+        for label, points in ((f"{meter} - {tariff}", usage), (export_name, export)):
+            result.append({"name": label, "type": "column", "data": [
+                {"x": x, "y": 0 if y is None else y} for x, y in points.items()
+            ]})
+    return result
 
 
 class PSEGLIClient:
@@ -317,18 +395,8 @@ class PSEGLIClient:
 
         # Parse chart data
         if "Data" in chart_data and "series" in chart_data["Data"]:
-            chart_series = chart_data["Data"]["series"]
-            # PSEG includes same-named column overlays with zero values
-            # alongside the areaspline series that contains actual usage.
-            usage_series_names = {
-                series.get("name")
-                for series in chart_series
-                if series.get("type") == "areaspline" and series.get("data")
-            }
-            for series in chart_series:
+            for series in _meter_columns(chart_data["Data"]["series"]):
                 series_name = series.get("name", "Unknown")
-                if series.get("type") == "column" and series_name in usage_series_names:
-                    continue
                 data_points = series.get("data", [])
 
                 _LOGGER.debug("Processing series: %s with %d data points", series_name, len(data_points))
