@@ -439,13 +439,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     from homeassistant.helpers.event import async_track_time_change
 
+    active_ticks = set()
+    hass.data[DOMAIN].setdefault("scheduled_tasks", {})[entry.entry_id] = active_ticks
+
     async def scheduled_tick(now):
+        task = asyncio.current_task()
+        if active_ticks:
+            return
+        active_ticks.add(task)
         try:
             await async_scheduled_cookie_refresh()
         except asyncio.CancelledError:
             raise
         except Exception:
             _LOGGER.exception("PSEG scheduled update failed; next scheduled tick remains active")
+        finally:
+            active_ticks.discard(task)
 
     entry.async_on_unload(async_track_time_change(
         hass, scheduled_tick, minute=[0, 30], second=0))
@@ -752,9 +761,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if DOMAIN in hass.data and 'coordinator' in hass.data[DOMAIN]:
         del hass.data[DOMAIN]['coordinator']
     
-    task = hass.data.get(DOMAIN, {}).get("scheduled_tasks", {}).pop(entry.entry_id, None)
-    if task is not None:
+    tasks = hass.data.get(DOMAIN, {}).get("scheduled_tasks", {}).pop(entry.entry_id, set())
+    for task in list(tasks):
         task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
 
     # Remove the services

@@ -56,6 +56,8 @@ class ResumeRequest(BaseModel):
 @app.post("/session/resume", response_model=LoginResponse)
 async def resume_session(request: ResumeRequest):
     """Saved-state-only SSO: no credential form, no code delivery, no MFA fallback."""
+    if _auth_lock.locked():
+        return LoginResponse(success=False, error="Authentication busy; resume skipped")
     async with _auth_lock:
         if _mfa_session is not None:
             return LoginResponse(success=False, error="Verification pending; resume skipped")
@@ -63,13 +65,22 @@ async def resume_session(request: ResumeRequest):
         try:
             if not browser.load_storage_state():
                 return LoginResponse(success=False, error="No saved identity; manual authentication required")
-            if await browser.setup_browser() and await browser.try_saved_session():
+            async def resume_only():
+                return await browser.setup_browser() and await browser.try_saved_session()
+            if await asyncio.wait_for(resume_only(), timeout=75):
                 return LoginResponse(success=True, cookies=browser.format_cookies_for_api())
             return LoginResponse(success=False, error="Saved identity cannot authenticate; no verification requested")
         except Exception:
             return LoginResponse(success=False, error="Saved session unavailable; no verification requested")
         finally:
-            await browser.cleanup()
+            # Bound both independent shutdown stages: never retain the auth lock
+            # indefinitely if Chromium close hangs.
+            for resource, method in [(browser.browser, "close"), (browser.playwright, "stop")]:
+                if resource is not None:
+                    try:
+                        await asyncio.wait_for(getattr(resource, method)(), timeout=5)
+                    except (Exception, asyncio.CancelledError):
+                        pass
 
 @app.post("/login", response_model=LoginResponse)
 async def login(request: LoginRequest):
