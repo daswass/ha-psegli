@@ -2,10 +2,12 @@
 
 ## 2.4.14
 
+- Automation app 2.4.14: replace post-login/MFA network-idle requirements with bounded verification of the exact energy dashboard, a nonempty verification token, and its session cookie. Continuing background traffic must not invalidate a ready session (issue #17).
+- Distinguish incomplete verification from a later dashboard failure; bound browser cleanup on success, failure, and cancellation. Offline regressions cover the reported failure mode; reporter confirmation is still required. Update the automation app image to activate this fix; integration code/version is unchanged by it.
 - Accept independently bounded, later-starting export channels in paired hourly charts. Preserve all measured imports and only observed export coverage; never invent zero exports before coverage begins.
 - Validate each direction's hourly continuity and inactive tariff evidence independently. Ambiguous zero-only unequal channels, internal gaps, duplicates, non-finite data and DST ambiguity still fail closed.
 - Show a useful Home Assistant service error for rejected chart/window data instead of an unknown error. Earlier committed windows remain committed when a later window fails.
-- Integration-only update; automation app remains 2.4.13. Historical repair requires an explicit rerun after installation; this release does not automatically backfill.
+- Historical repair requires an explicit rerun after installation; this release does not automatically backfill.
 
 ## 2.4.13
 

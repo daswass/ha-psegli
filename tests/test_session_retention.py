@@ -39,7 +39,7 @@ class Browser(unittest.IsolatedAsyncioTestCase):
     async def test_verified_save_private_and_target_filtered(self):
         with tempfile.TemporaryDirectory() as tmp:
             c=browser.PSEGAutoLogin('fake@example.invalid','not-real');c.state_path=Path(tmp)/'sessions/account.json'
-            c.page=types.SimpleNamespace(url=c.final_dashboard,locator=lambda _:types.SimpleNamespace(count=AsyncMock(return_value=1)))
+            c.page=types.SimpleNamespace(url=c.final_dashboard,locator=lambda _:types.SimpleNamespace(first=types.SimpleNamespace(count=AsyncMock(return_value=1),input_value=AsyncMock(return_value='fake-token'))))
             c.context=types.SimpleNamespace(cookies=AsyncMock(return_value=[dict(name='MM_SID',value='fake')]),storage_state=AsyncMock(return_value={'cookies':[],'origins':[]}))
             self.assertTrue(await c.capture_verified_session());c.context.cookies.assert_awaited_once_with([c.final_dashboard])
             self.assertEqual(c.state_path.stat().st_mode&0o777,0o600);self.assertEqual(c.state_path.parent.stat().st_mode&0o777,0o700)
