@@ -2,6 +2,7 @@
 from collections import defaultdict
 import json
 import logging
+import math
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional, List
@@ -66,13 +67,15 @@ def _meter_columns(series: list) -> list:
                     raise ValueError(f"Invalid hourly point in {name}")
                 if point["x"] in points:
                     raise ValueError(f"Duplicate hour in {name}")
-                points[point["x"]] = point["y"]
+                x, y = point["x"], point["y"]
+                if (isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x)
+                        or y is not None and (isinstance(y, bool) or not isinstance(y, (int, float)) or not math.isfinite(y))):
+                    raise ValueError("Invalid numeric hourly energy point")
+                points[x] = y
             channels.append(points)
-        usage, export = channels
-        if usage.keys() != export.keys() or any(
-            (usage[x] is None) != (export[x] is None) for x in usage
-        ):
-            raise ValueError(f"Misaligned meter columns for {name}")
+        if (channels[0].keys() != channels[1].keys()
+                and all(v is None or v == 0 for channel in channels for v in channel.values())):
+            raise ValueError("Ambiguous zero-only channels with different coverage")
         # Infer direction across the entire series, independent of order.
         # If both channels are all zero they are interchangeable.
         for usage, export in (channels, channels[::-1]):
@@ -81,16 +84,35 @@ def _meter_columns(series: list) -> list:
                 break
         else:
             raise ValueError(f"Conflicting energy directions for {name}")
+        # The portal can start the export channel later than usage. Preserve
+        # its actual support; never manufacture pre-coverage export zeroes.
+        if not export.keys() <= usage.keys() or any(
+            (usage[x] is None) != (export[x] is None) for x in export
+        ):
+            raise ValueError(f"Misaligned meter columns for {name}")
         pairs[meter, tariff] = (usage, export, export_name)
+
+    # Each direction must cover a contiguous hourly interval independently.
+    # A later export start is not proof that earlier exports were zero; an
+    # interior gap remains an error, even if import readings cover that hour.
+    coverage = defaultdict(set)
+    for (meter, _), (usage, export, _) in pairs.items():
+        coverage[meter, 0].update(usage)
+        coverage[meter, 1].update(export)
+    for timestamps in coverage.values():
+        ordered = sorted(timestamps)
+        if any(b - a != 3600000 for a, b in zip(ordered, ordered[1:])):
+            raise ValueError("Missing interior hourly energy coverage")
 
     for (meter, tariff), (usage, export, export_name) in pairs.items():
         other = "Off-Peak" if tariff == "On-Peak" else "On-Peak"
         sibling = pairs.get((meter, other))
-        for x, value in usage.items():
-            if value is None and (not sibling or sibling[0].get(x) is None):
-                raise ValueError("Missing hourly energy in both tariffs")
-        # Keep inactive hours for cumulative recorder replacements.
-        for label, points in ((f"{meter} - {tariff}", usage), (export_name, export)):
+        for direction, (label, points) in enumerate(((f"{meter} - {tariff}", usage), (export_name, export))):
+            for x, value in points.items():
+                if value is None and (not sibling or sibling[direction].get(x) is None):
+                    raise ValueError("Missing hourly energy in both tariffs")
+            # Only a matching reading in this direction's opposite tariff
+            # establishes an inactive tariff hour. Missing support stays absent.
             result.append({"name": label, "type": "column", "data": [
                 {"x": x, "y": 0 if y is None else y} for x, y in points.items()
             ]})
