@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.11
+
+- Add optional fresh and restart fields to the manual psegli.refresh_cookie service. Fresh starts without loading local saved browser identity; it does not delete saved state or bypass provider credentials/MFA. Pending verification stays intact unless restart is explicitly requested.
+- Mitigate a possible post-submit navigation race by retrying document reads only (at most three reads). Never retry credential submission or code delivery. The cause of the observed login failure remains unproven.
+- Log only fixed browser failure stage and exception class, never exception text, URLs, page contents, credentials, or verification codes.
+- Update BOTH integration and app after merging; release/tag v2.4.11. No unattended credential login behavior changes.
+
 ## 2.4.10
 
 - Renew expired MyMeter sessions through a dedicated saved-browser-only endpoint.

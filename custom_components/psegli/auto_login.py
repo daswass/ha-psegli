@@ -114,6 +114,8 @@ async def get_fresh_cookies(
     password: str,
     mfa_code: Optional[str] = None,
     mfa_method: str = "sms",
+    fresh: bool = False,
+    restart: bool = False,
 ) -> Optional[str]:
     """Get fresh cookies using the automation addon.
 
@@ -130,6 +132,8 @@ async def get_fresh_cookies(
         "username": username,
         "password": password,
         "mfa_method": mfa_method or "sms",
+        "fresh": fresh,
+        "restart": restart,
     }
     if mfa_code:
         login_data["mfa_code"] = mfa_code
