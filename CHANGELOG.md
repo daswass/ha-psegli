@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.13
+
+- Add a local saved-session inspection endpoint returning allowlisted cookie metadata and storage counts only. No cookie/storage values, arbitrary names, provider URLs, or page contents are returned.
+- Failed saved-session reuse now reports fixed navigation stage/location categories and exception class. Navigation and authentication behavior are unchanged; this is diagnosis, not a claimed session-retention fix.
+- SessionStorage and IndexedDB requirements remain unproven. No additional login, verification request, or provider security bypass is introduced.
+- Includes the merged PR26 paired-hourly-column parser correction. Update integration and app together after merge to enable diagnostics.
+
 ## 2.4.12 (unreleased; integration only)
 
 - Consolidate the useful parts of contributor PRs #18, #19, and #20 without reverting 2.4.11 authentication safeguards.

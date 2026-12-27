@@ -41,6 +41,7 @@ class MfaRequest(BaseModel):
 
 class LoginResponse(BaseModel):
     success: bool
+    diagnostics: Optional[Dict] = None
     cookies: Optional[str] = None
     error: Optional[str] = None
     mfa_required: Optional[bool] = None  # True when MFA needed - call POST /login/mfa with code
@@ -53,6 +54,12 @@ async def health_check():
 class ResumeRequest(BaseModel):
     # Account identifier only; this endpoint never accepts credentials or OTP.
     username: str
+
+@app.post("/session/inspect")
+async def inspect_session(request: ResumeRequest):
+    """Read private saved-state metadata without a browser or network operation."""
+    browser = PSEGAutoLogin(email=request.username, password="", headless=not HEADED)
+    return browser.saved_session_metadata()
 
 @app.post("/session/resume", response_model=LoginResponse)
 async def resume_session(request: ResumeRequest):
@@ -70,7 +77,8 @@ async def resume_session(request: ResumeRequest):
                 return await browser.setup_browser() and await browser.try_saved_session()
             if await asyncio.wait_for(resume_only(), timeout=75):
                 return LoginResponse(success=True, cookies=browser.format_cookies_for_api())
-            return LoginResponse(success=False, error="Saved identity cannot authenticate; no verification requested")
+            return LoginResponse(success=False, error="Saved identity cannot authenticate; no verification requested",
+                                 diagnostics=getattr(browser, "resume_diagnostics", {}))
         except Exception:
             return LoginResponse(success=False, error="Saved session unavailable; no verification requested")
         finally:

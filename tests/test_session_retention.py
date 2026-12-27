@@ -173,3 +173,49 @@ class ServiceSchema(unittest.TestCase):
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='async_register' and len(n.args)>1 and isinstance(n.args[1],ast.Constant) and n.args[1].value=='refresh_cookie']
         self.assertEqual(len(calls),1)
         self.assertTrue(any(k.arg=='schema' and isinstance(k.value,ast.Name) and k.value.id=='REFRESH_COOKIE_SCHEMA' for k in calls[0].keywords))
+
+class SessionDiagnostics(unittest.IsolatedAsyncioTestCase):
+    def test_metadata_excludes_all_values_and_storage_keys(self):
+        import json
+        c=browser.PSEGAutoLogin('fake','fake')
+        c.load_storage_state=MagicMock(return_value={'cookies':[{'name':'MM_SID','value':'SECRET_COOKIE','domain':'mysmartenergy.psegliny.com','path':'/SECRET_PATH','expires':1},{'name':'SECRET_NAME','value':'SECRET_OTHER','domain':'SECRET_DOMAIN','expires':-1}], 'origins':[{'origin':'SECRET_ORIGIN','localStorage':[{'name':'SECRET_KEY','value':'SECRET_VALUE'}]}]})
+        d=c.saved_session_metadata();encoded=json.dumps(d)
+        self.assertNotIn('SECRET',encoded);self.assertTrue(d['cookies'][0]['expired'])
+        self.assertEqual(d['local_storage_entry_count'],1);self.assertFalse(d['session_storage_persisted'])
+    def test_location_never_returns_provider_parameters(self):
+        c=browser.PSEGAutoLogin('fake','fake')
+        for url in ['https://id.myaccount.psegliny.com/SECRET_PATH?token=SECRET#SECRET','https://evil.invalid/SECRET','https://mysmartenergy.psegliny.com/Dashboard?code=SECRET']:
+            c.page=types.SimpleNamespace(url=url);self.assertNotIn('SECRET',c.safe_page_location())
+    async def test_saved_probe_has_exact_existing_two_navigations(self):
+        c=browser.PSEGAutoLogin('fake','fake');c.load_storage_state=MagicMock(return_value={'cookies':[],'origins':[]})
+        c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/oauth2/SECRET?token=SECRET',goto=AsyncMock())
+        c.capture_verified_session=AsyncMock(return_value=False)
+        self.assertFalse(await c.try_saved_session())
+        self.assertEqual(c.page.goto.await_count,2)
+        self.assertEqual(c.resume_diagnostics['redirect_location'],'identity_provider')
+        self.assertNotIn('SECRET',str(c.resume_diagnostics))
+    async def test_probe_exception_excludes_exception_message(self):
+        c=browser.PSEGAutoLogin('fake','fake');c.load_storage_state=MagicMock(return_value={'cookies':[],'origins':[]})
+        c.page=types.SimpleNamespace(goto=AsyncMock(side_effect=TimeoutError('SECRET_URL')))
+        self.assertFalse(await c.try_saved_session());self.assertEqual(c.resume_diagnostics['exception'],'TimeoutError')
+        self.assertNotIn('SECRET',str(c.resume_diagnostics))
+    async def test_inspect_launches_no_browser_and_preserves_pending(self):
+        sys.modules['auto_login']=browser
+        spec=importlib.util.spec_from_file_location('session_inspect',ROOT/'addons/psegli-automation/run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+        fake=types.SimpleNamespace(saved_session_metadata=MagicMock(return_value={'saved_state_available':False}),setup_browser=AsyncMock())
+        api.PSEGAutoLogin=MagicMock(return_value=fake);pending=object();api._mfa_session=pending
+        self.assertEqual(await api.inspect_session(api.ResumeRequest(username='fake')),{'saved_state_available':False})
+        fake.setup_browser.assert_not_called();self.assertIs(api._mfa_session,pending)
+
+class MalformedDiagnosticState(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_nested_state_never_aborts_authentication(self):
+        for state in [{'cookies':[None], 'origins':[]}, {'cookies':[], 'origins':[None]}, {'cookies':[], 'origins':[{'localStorage':None}]}, {'cookies':None,'origins':[]}]:
+            with self.subTest(state=state):
+                c=browser.PSEGAutoLogin('fake','fake');c.load_storage_state=MagicMock(return_value=state)
+                self.assertIn('metadata_status',c.saved_session_metadata())
+                c.page=types.SimpleNamespace(url=c.final_dashboard,goto=AsyncMock())
+                c.capture_verified_session=AsyncMock(return_value=True)
+                self.assertTrue(await c.try_saved_session())
+    def test_metadata_extraction_failure_is_fixed_fallback(self):
+        c=browser.PSEGAutoLogin('fake','fake');c.load_storage_state=MagicMock(side_effect=RuntimeError('SECRET'))
+        self.assertEqual(c.saved_session_metadata(),{'saved_state_available':False,'metadata_status':'unavailable'})
