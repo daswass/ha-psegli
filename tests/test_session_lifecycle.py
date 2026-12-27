@@ -1,0 +1,50 @@
+"""Offline tests of deployed safety behavior; no HA imports or network."""
+import ast
+from pathlib import Path
+import types
+import unittest
+from unittest.mock import AsyncMock, MagicMock
+SOURCE = Path(__file__).resolve().parents[1] / 'custom_components/psegli/__init__.py'
+TREE = ast.parse(SOURCE.read_text())
+SETUP = next(n for n in TREE.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'async_setup_entry')
+def extract(name, env, nested=True):
+    fn = next(n for n in (SETUP.body if nested else TREE.body) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), '<offline>', 'exec'), env)
+    return env[name]
+class SessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_ticks_never_login(self):
+        class InvalidAuth(Exception): pass
+        client = types.SimpleNamespace(test_connection=AsyncMock(side_effect=InvalidAuth()))
+        service=AsyncMock(); login=AsyncMock()
+        h=types.SimpleNamespace(data={'psegli':{'e':client}},services=types.SimpleNamespace(async_call=service))
+        env=dict(hass=h,entry=types.SimpleNamespace(entry_id='e'), DOMAIN='psegli',InvalidAuth=InvalidAuth,_LOGGER=MagicMock(),get_fresh_cookies=login)
+        fn=extract('async_scheduled_cookie_refresh',env)
+        await fn();await fn()
+        login.assert_not_called()
+        self.assertEqual(service.await_count,2)
+        self.assertEqual(service.call_args.args[2]['notification_id'],'psegli_auth_required')
+    async def test_changed_options_cookie_applied_once(self):
+        c=types.SimpleNamespace(cookie='old',update_cookie=MagicMock())
+        h=types.SimpleNamespace(data={'psegli':{'e':c}})
+        e=types.SimpleNamespace(entry_id='e',data={'cookie':'new'})
+        env=dict(HomeAssistant=object,ConfigEntry=object,DOMAIN='psegli',CONF_COOKIE='cookie',_LOGGER=MagicMock())
+        fn=extract('async_update_options',env,False)
+        await fn(h,e);c.update_cookie.assert_called_once_with('new')
+        c.cookie='new';c.update_cookie.reset_mock();await fn(h,e);c.update_cookie.assert_not_called()
+    def test_startup_and_scheduler_have_no_login_calls(self):
+        # Setup's direct execution and scheduled tick may validate saved cookies,
+        # but credential login remains only in explicit manual refresh service.
+        calls=[]
+        for n in SETUP.body:
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)): continue
+            calls.extend(x for x in ast.walk(n) if isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='get_fresh_cookies')
+        self.assertEqual(calls,[])
+        fn=next(n for n in SETUP.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='async_scheduled_cookie_refresh')
+        self.assertNotIn('get_fresh_cookies',ast.unparse(fn))
+    def test_per_entry_task_and_exception_protection(self):
+        src=SOURCE.read_text()
+        self.assertIn('entry.async_on_unload(task.cancel)',src)
+        self.assertIn('except asyncio.CancelledError:',src)
+        self.assertNotIn('global_scheduled_task_running',src)
+        self.assertIn('next scheduled tick remains active',src)
+if __name__=='__main__': unittest.main()
