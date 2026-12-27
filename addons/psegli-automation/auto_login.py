@@ -48,6 +48,8 @@ class PSEGAutoLogin:
         self.login_cookies = {}
         self.exceptional_dashboard_data = None
         self.target_cookies = []
+        self.failure_stage = "initialization"
+        self.fresh = False
         self.state_path = Path("/data/sessions") / (hashlib.sha256(email.strip().lower().encode()).hexdigest() + ".json")
         
         # URLs for the realistic browsing flow
@@ -118,6 +120,27 @@ class PSEGAutoLogin:
             _LOGGER.info("Saved PSEG session cannot currently authenticate")
             return False
 
+    async def settled_page_content(self):
+        """Read during redirects safely, retrying only the read, never form submission."""
+        for attempt in range(3):
+            try:
+                await self.page.wait_for_load_state("domcontentloaded", timeout=10000)
+                return await self.page.content()
+            except Exception as exc:
+                # Playwright raises while the document is being replaced. Never
+                # log the exception text, which may embed provider URLs/tokens.
+                message = str(exc).lower()
+                if attempt == 2 or not any(term in message for term in (
+                        "navigating", "navigation", "execution context was destroyed")):
+                    raise
+                await asyncio.sleep(0.5)
+
+    def log_safe_failure(self, exc):
+        # Fixed stage + exception class only. No URL, page, credentials or
+        # provider exception text is emitted even at debug level.
+        _LOGGER.error("Browser operation failed: stage=%s exception=%s",
+                      self.failure_stage, type(exc).__name__)
+
     async def setup_browser(self) -> bool:
         """Initialize Playwright browser with stealth options."""
         try:
@@ -141,7 +164,7 @@ class PSEGAutoLogin:
             )
             
             # Create context with stealth options
-            state = self.load_storage_state()
+            state = None if self.fresh else self.load_storage_state()
             self.context = await self.browser.new_context(
                 storage_state=state,
                 viewport={'width': 1920, 'height': 1080},
@@ -397,17 +420,19 @@ class PSEGAutoLogin:
             _LOGGER.info("✅ LOG IN button found, clicking...")
             
             # Click the login button
+            self.failure_stage = "credential_submit"
             await login_submit_button.click()
             
             # Wait for page to settle (either dashboard redirect or MFA challenge)
             _LOGGER.info("🔄 Waiting for dashboard or MFA challenge...")
             await asyncio.sleep(3.0)
             
+            self.failure_stage = "post_submit_document"
             current_url = self.page.url
             
             # Check if we hit an MFA/verification challenge (PSEG added MFA in late 2024/early 2025)
             if "id.myaccount.psegliny.com" in current_url and "dashboards" not in current_url:
-                page_content = await self.page.content()
+                page_content = await self.settled_page_content()
                 mfa_indicators = [
                     "verification code", "enter the code", "one-time",
                     "multi-factor", "multi factor", "mfa", "2fa", "two-factor",
@@ -417,6 +442,7 @@ class PSEGAutoLogin:
                 is_mfa_page = any(indicator in page_content.lower() for indicator in mfa_indicators)
                 
                 if is_mfa_page:
+                    self.failure_stage = "mfa_factor_selection"
                     _LOGGER.info("🔐 MFA/verification challenge detected")
                     
                     # Select the requested delivery factor before sending a code.
@@ -550,6 +576,7 @@ class PSEGAutoLogin:
                         return "MFA_REQUIRED"
             
             # Wait for dashboard to load
+            self.failure_stage = "dashboard_navigation"
             _LOGGER.info("🔄 Waiting for dashboard to load...")
             
             try:
@@ -561,7 +588,7 @@ class PSEGAutoLogin:
                 # Check if we're still on the login/OAuth page (login failed)
                 current_url = self.page.url
                 if "id.myaccount.psegliny.com/oauth2" in current_url:
-                    page_content = await self.page.content()
+                    page_content = await self.settled_page_content()
                     if any(x in page_content.lower() for x in ["verification", "code", "multi-factor", "authenticate"]):
                         self._log_mfa_error(current_url)
                     else:
@@ -673,7 +700,7 @@ class PSEGAutoLogin:
             return True
             
         except Exception as e:
-            _LOGGER.error("Browser operation failed (details suppressed)")
+            self.log_safe_failure(e)
             return False
     
     async def continue_after_mfa(self, mfa_code: str) -> Optional[str]:
@@ -853,7 +880,7 @@ class PSEGAutoLogin:
                 _LOGGER.error("❌ Failed to setup browser")
                 return None
             
-            if await self.try_saved_session():
+            if not self.fresh and await self.try_saved_session():
                 return self.format_cookies_for_api()
 
             # Follow the realistic browsing pattern

@@ -31,6 +31,7 @@ _auth_lock = asyncio.Lock()
 class LoginRequest(BaseModel):
     username: str
     password: str
+    fresh: bool = False  # Explicitly avoid loading saved identity, without deleting it
     restart: bool = False  # Explicitly discard a pending verification only on request
     mfa_code: Optional[str] = None  # If provided, used when MFA challenge appears
     mfa_method: Optional[str] = "sms"  # "email" or "sms" - which method to use for code delivery
@@ -113,6 +114,7 @@ async def _login_locked(request: LoginRequest):
             mfa_method=request.mfa_method or "sms",
             headless=not HEADED,
         )
+        cookie_getter.fresh = request.fresh
         result = await cookie_getter.get_cookies()
         
         if result == "MFA_REQUIRED":

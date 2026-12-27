@@ -16,7 +16,19 @@ update_statistics:
 refresh_cookie:
   name: "Refresh PSEG Cookie"
   description: "Manually refresh the PSEG authentication cookie using the addon"
-  fields: {}
+  fields:
+    fresh:
+      name: Fresh browser identity
+      description: Do not load saved browser state for this explicit login; stored state is preserved until successful replacement.
+      default: false
+      selector:
+        boolean:
+    restart:
+      name: Restart pending verification
+      description: Explicitly abandon an existing verification challenge before starting this login.
+      default: false
+      selector:
+        boolean:
 
 enter_mfa_code:
   name: "Enter PSEG MFA Code"

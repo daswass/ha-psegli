@@ -137,3 +137,24 @@ class ResumeCleanup(unittest.IsolatedAsyncioTestCase):
         api.PSEGAutoLogin=MagicMock(return_value=fake)
         response=await api.resume_session(api.ResumeRequest(username='fake'))
         self.assertFalse(response.success);fake.playwright.stop.assert_awaited_once();self.assertFalse(api._auth_lock.locked())
+
+class NavigationRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_transient_document_navigation_retries_only_read(self):
+        c=browser.PSEGAutoLogin('fake','fake')
+        c.page=types.SimpleNamespace(wait_for_load_state=AsyncMock(),content=AsyncMock(side_effect=[RuntimeError('Unable to retrieve content because page is navigating'),'<safe>']))
+        self.assertEqual(await c.settled_page_content(),'<safe>')
+        self.assertEqual(c.page.content.await_count,2)
+    async def test_non_navigation_error_not_retried(self):
+        c=browser.PSEGAutoLogin('fake','fake')
+        c.page=types.SimpleNamespace(wait_for_load_state=AsyncMock(),content=AsyncMock(side_effect=RuntimeError('Other browser failure')))
+        with self.assertRaises(RuntimeError):await c.settled_page_content()
+        self.assertEqual(c.page.content.await_count,1)
+    async def test_fresh_login_skips_saved_identity(self):
+        c=browser.PSEGAutoLogin('fake','fake');c.fresh=True
+        c.setup_browser=AsyncMock(return_value=True);c.try_saved_session=AsyncMock();c.simulate_realistic_browsing=AsyncMock(return_value='MFA_REQUIRED');c.cleanup=AsyncMock()
+        self.assertEqual(await c.get_cookies(),'MFA_REQUIRED');c.try_saved_session.assert_not_called();c.cleanup.assert_not_called()
+    def test_diagnostics_never_log_exception_text(self):
+        c=browser.PSEGAutoLogin('fake','fake');c.failure_stage='post_submit_document'
+        with self.assertLogs('browser_retention',level='ERROR') as logs:
+            c.log_safe_failure(RuntimeError('secret-bearing-provider-url?token=do-not-log'))
+        self.assertNotIn('do-not-log',' '.join(logs.output));self.assertIn('RuntimeError',' '.join(logs.output))

@@ -219,7 +219,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             
             # Attempt to get fresh cookies
             mfa_method = entry.data.get(CONF_MFA_METHOD, "sms")
-            cookies = await get_fresh_cookies(username, password, mfa_method=mfa_method)
+            cookies = await get_fresh_cookies(username, password, mfa_method=mfa_method,
+                                              fresh=bool(call.data.get("fresh", False)),
+                                              restart=bool(call.data.get("restart", False)))
             
             if cookies == MFA_REQUIRED:
                 channel = "phone" if mfa_method == "sms" else "email"
