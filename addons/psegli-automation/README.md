@@ -174,3 +174,13 @@ attributes are absent or in the future. Durable recovery must be verified live
 after a normal session ages and after an app restart; offline tests are not proof.
 Issue #17 also contains a separate public-homepage `#login` selector timeout before
 credential submission, which this saved-only change does not alter.
+
+### 2.4.16 privacy-safe failed-bootstrap evidence
+
+Failed saved-only account bootstrap additionally reports HTTP status integers and
+fixed booleans for password inputs, OTP inputs, and alert containers. No page text,
+field values, provider URLs, arbitrary DOM identifiers, or tokens are exported.
+These observations do not enter credentials, request verification, or change the
+renewal navigation. An IdP landing alone is not proof of MFA or session expiry;
+these extra observations distinguish a rendered sign-in form from transport and
+page-loading failures without exposing the private browser profile.
