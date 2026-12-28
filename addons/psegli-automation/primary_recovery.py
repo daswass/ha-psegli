@@ -16,6 +16,14 @@ def identity_page(url):
             and u.port in (None, 443) and u.username is None)
 
 
+def account_bootstrap_page(url):
+    """Only the configured account login document may await its normal redirect."""
+    u = urlparse(str(url))
+    return (u.scheme == "https" and u.hostname == "myaccount.psegliny.com"
+            and u.port in (None, 443) and u.username is None
+            and u.path == "/user/login")
+
+
 async def visible(page, selector):
     for item in await page.locator(selector).all():
         if await item.is_visible():
@@ -33,6 +41,9 @@ async def primary_attempt(browser, timeout=40):
     """At most one normal LOG IN click; no factor UI is ever interacted with."""
     page = browser.page
     submitted = False
+    diagnostics = {"stage": "account_login_navigation", "credential_clicks": 0,
+                   "credential_post_observed": False, "credential_response_completed": False}
+    browser.recovery_diagnostics = diagnostics
     response_complete = asyncio.Event()
     credential_request = None
 
@@ -60,6 +71,7 @@ async def primary_attempt(browser, timeout=40):
             submitted_values = values(body)
             if browser.password and browser.password in submitted_values:
                 credential_request = request
+                diagnostics["credential_post_observed"] = True
         except Exception:
             pass
 
@@ -69,6 +81,7 @@ async def primary_attempt(browser, timeout=40):
             try:
                 await response.finished()
                 response_complete.set()
+                diagnostics["credential_response_completed"] = True
             except Exception:
                 pass
 
@@ -82,9 +95,23 @@ async def primary_attempt(browser, timeout=40):
                 if submitted and not response_complete.is_set():
                     await asyncio.sleep(0.2)
                     continue
+                diagnostics["stage"] = "energy_redirect"
                 await page.goto(browser.mysmartenergy_redirect, wait_until="domcontentloaded", timeout=20000)
-                return await browser.wait_for_verified_dashboard(timeout=15)
-            if not identity_page(page.url) or await human_action(page):
+                verified = await browser.wait_for_verified_dashboard(timeout=15)
+                diagnostics["stage"] = "verified" if verified else "protected_data_unavailable"
+                return verified
+            if await human_action(page):
+                diagnostics["stage"] = "human_action_required"
+                return False
+            if not submitted and account_bootstrap_page(page.url):
+                # domcontentloaded need not include the page's JavaScript SSO
+                # redirect. Observe only this exact known document, within the
+                # existing deadline; no reload/navigation/credential retry.
+                diagnostics["stage"] = "account_bootstrap_wait"
+                await asyncio.sleep(0.2)
+                continue
+            if not identity_page(page.url):
+                diagnostics["stage"] = "unexpected_location"
                 return False
             if not submitted:
                 username = page.locator('input[name="username"]:visible, input[type="email"]:visible').first
@@ -95,11 +122,18 @@ async def primary_attempt(browser, timeout=40):
                     await password.fill(browser.password)
                     # Provider-supported remember-device options are not guessed.
                     # Existing trusted cookies/local storage are loaded unchanged.
-                    if await human_action(page) or not identity_page(page.url):
+                    if await human_action(page):
+                        diagnostics["stage"] = "human_action_required"
+                        return False
+                    if not identity_page(page.url):
+                        diagnostics["stage"] = "unexpected_location"
                         return False
                     submitted = True  # Never click a second time, even on timeout.
+                    diagnostics["credential_clicks"] = 1
+                    diagnostics["stage"] = "credential_completion_wait"
                     await button.click(timeout=5000)
             await asyncio.sleep(0.2)
+        diagnostics["stage"] = "authentication_incomplete" if submitted else "login_readiness_timeout"
         return False
     finally:
         page.remove_listener("request", request_seen)

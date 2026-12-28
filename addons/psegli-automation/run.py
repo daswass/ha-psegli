@@ -135,16 +135,23 @@ async def recover_session(request: RecoveryRequest):
         try:
             browser = PSEGAutoLogin(email=request.username, password=request.password, headless=not HEADED)
             browser.unattended = True
+            browser.recovery_diagnostics = {"stage": "browser_setup", "credential_clicks": 0,
+                                            "credential_post_observed": False, "credential_response_completed": False}
             async def attempt():
-                return await browser.setup_browser() and await primary_attempt(browser)
+                if not await browser.setup_browser():
+                    browser.recovery_diagnostics["stage"] = "browser_setup_failed"
+                    return False
+                return await primary_attempt(browser)
             if await asyncio.wait_for(attempt(), timeout=90):
                 cookies = browser.format_cookies_for_api()
                 if cookies:
                     gate.verified()
-                    return LoginResponse(success=True, cookies=cookies)
-            return LoginResponse(success=False, error="Primary recovery stopped; manual authentication required; no code delivery requested")
+                    return LoginResponse(success=True, cookies=cookies, diagnostics=browser.recovery_diagnostics)
+            return LoginResponse(success=False, error="Primary recovery stopped; manual authentication required; no code delivery requested",
+                                 diagnostics=browser.recovery_diagnostics)
         except Exception:
-            return LoginResponse(success=False, error="Primary recovery uncertain; manual authentication required")
+            return LoginResponse(success=False, error="Primary recovery uncertain; manual authentication required",
+                                 diagnostics=getattr(browser, "recovery_diagnostics", {"stage": "browser_setup"}))
         finally:
             if browser is not None:
                 await browser.cleanup()
