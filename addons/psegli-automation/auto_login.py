@@ -176,6 +176,29 @@ class PSEGAutoLogin:
             return "account_dashboard" if u.path.startswith("/dashboards") else "account_other"
         return "other"
 
+    def observe_http_status(self, response, key):
+        """A failed observation must never prevent authentication."""
+        try:
+            status = response.status if response is not None else None
+            if type(status) is int and 100 <= status <= 599:
+                self.resume_diagnostics[key] = status
+        except Exception:
+            pass
+
+    async def safe_auth_page_evidence(self):
+        """Fixed booleans only: never export DOM text, URLs, token or field values."""
+        evidence = {"location": self.safe_page_location()}
+        try:
+            evidence["password_form_present"] = bool(await self.page.locator(
+                'input[type="password"]').count())
+            evidence["otp_form_present"] = bool(await self.page.locator(
+                'input[autocomplete="one-time-code"], input[name="credentials.passcode"], input[name="passcode"]').count())
+            evidence["alert_present"] = bool(await self.page.locator(
+                '[role="alert"], .o-form-error-container').count())
+        except Exception:
+            evidence["inspection_unavailable"] = True
+        return evidence
+
     @staticmethod
     def is_account_dashboard(url):
         """Exact trusted account landing route, never a substring match."""
@@ -191,7 +214,8 @@ class PSEGAutoLogin:
             return False
         try:
             self.resume_diagnostics["stage"] = "energy_dashboard"
-            await self.page.goto(self.final_dashboard, wait_until="domcontentloaded", timeout=20000)
+            response = await self.page.goto(self.final_dashboard, wait_until="domcontentloaded", timeout=20000)
+            self.observe_http_status(response, "direct_http_status")
             self.resume_diagnostics["direct_location"] = self.safe_page_location()
             if await self.wait_for_verified_dashboard(timeout=3):
                 self.resume_diagnostics["result"] = "authenticated"
@@ -200,12 +224,14 @@ class PSEGAutoLogin:
             # widget alone cannot renew an expired account application session.
             # Navigation only: never fill credentials or interact with MFA.
             self.resume_diagnostics["stage"] = "account_sso_bootstrap"
-            await self.page.goto(self.login_page_url, wait_until="domcontentloaded", timeout=15000)
+            response = await self.page.goto(self.login_page_url, wait_until="domcontentloaded", timeout=15000)
+            self.observe_http_status(response, "bootstrap_http_status")
             try:
                 await self.page.wait_for_url(self.is_account_dashboard,
                                              wait_until="domcontentloaded", timeout=10000)
             except Exception:
                 self.resume_diagnostics["bootstrap_location"] = self.safe_page_location()
+                self.resume_diagnostics["bootstrap_evidence"] = await self.safe_auth_page_evidence()
                 self.resume_diagnostics["result"] = "account_authentication_required"
                 return False
             self.resume_diagnostics["bootstrap_location"] = self.safe_page_location()

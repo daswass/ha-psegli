@@ -43,3 +43,39 @@ class SavedSSO(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(browser.PSEGAutoLogin.is_account_dashboard("https://myaccount.psegliny.com/dashboards/"))
         for u in ["http://myaccount.psegliny.com/dashboards","https://myaccount.psegliny.com.evil.invalid/dashboards","https://myaccount.psegliny.com/dashboards-fake","https://user@myaccount.psegliny.com/dashboards","https://myaccount.psegliny.com:444/dashboards"]:
             self.assertFalse(browser.PSEGAutoLogin.is_account_dashboard(u))
+
+class PageEvidence(unittest.IsolatedAsyncioTestCase):
+    async def test_only_fixed_boolean_evidence_and_no_values(self):
+        c=browser.PSEGAutoLogin('fake','')
+        loc=types.SimpleNamespace(count=AsyncMock(return_value=1),input_value=AsyncMock(side_effect=AssertionError('must not read SECRET')))
+        c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/oauth2/SECRET?token=SECRET',locator=MagicMock(return_value=loc))
+        d=await c.safe_auth_page_evidence()
+        self.assertEqual(d,{'location':'identity_provider','password_form_present':True,'otp_form_present':True,'alert_present':True})
+        self.assertNotIn('SECRET',str(d));loc.input_value.assert_not_called()
+
+    async def test_inspection_failure_suppresses_exception_details(self):
+        c=browser.PSEGAutoLogin('fake','');c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/SECRET',locator=MagicMock(side_effect=RuntimeError('SECRET')))
+        self.assertEqual(await c.safe_auth_page_evidence(),{'location':'identity_provider','inspection_unavailable':True})
+
+class HttpEvidence(unittest.IsolatedAsyncioTestCase):
+    async def test_bad_status_getter_cannot_prevent_direct_success(self):
+        class BrokenResponse:
+            @property
+            def status(self):raise RuntimeError('SECRET')
+        c=SavedSSO().client();c.page.goto.return_value=BrokenResponse();c.wait_for_verified_dashboard.side_effect=[True]
+        self.assertTrue(await c.try_saved_session());self.assertEqual(c.wait_for_verified_dashboard.await_count,1)
+        self.assertNotIn('SECRET',str(c.resume_diagnostics))
+
+    async def test_bad_status_getter_cannot_prevent_bootstrap_success(self):
+        class BrokenResponse:
+            @property
+            def status(self):raise RuntimeError('SECRET')
+        c=SavedSSO().client();c.page.goto.return_value=BrokenResponse()
+        self.assertTrue(await c.try_saved_session());self.assertEqual(c.wait_for_verified_dashboard.await_count,2)
+        self.assertNotIn('SECRET',str(c.resume_diagnostics))
+
+    def test_status_allowlist(self):
+        c=browser.PSEGAutoLogin('fake','')
+        for status in ['SECRET',True,999,None]:c.observe_http_status(types.SimpleNamespace(status=status),'http')
+        self.assertNotIn('http',c.resume_diagnostics)
+        c.observe_http_status(types.SimpleNamespace(status=403),'http');self.assertEqual(c.resume_diagnostics['http'],403)
