@@ -56,6 +56,24 @@ code never initiates factor/code-delivery actions. Provider-required human
 verification remains explicit manual work, not a background loop. No guessed
 Remember Device control or fabricated trust/refresh token is added.
 
+## 2.4.19 app readiness correction
+
+The account login document may reach DOMContentLoaded before its JavaScript IdP
+redirect. Recovery now observes only the exact HTTPS account `/user/login`
+document until the existing readiness deadline; unknown origins still stop and
+no credential is entered before the IdP form is ready. It does not reload,
+renavigate, reset a gate, or retry a credential click. Fixed stage names and
+click/POST-completion booleans accompany recovery responses; no URL, DOM text,
+exception text or credential is returned. Integration remains 2.4.18.
+
+An actual-class offline boundary test fails on 2.4.18 and passes with the fix.
+It exercises browser setup, primary flow, protected-data capture, private state
+write and endpoint/gate behavior using inert Playwright wire doubles, not a
+real browser/provider. The earlier one-second deployed failure has no stage
+diagnostics, so the reproduced defect is not proof of that attempt's cause.
+Existing manual-required breaker state is intentionally preserved by updates;
+this change does not authorize or automatically rearm another login attempt.
+
 ## Deployment acceptance (operator, after merge)
 
 No live provider operation is part of offline tests or PR preparation.
