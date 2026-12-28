@@ -36,6 +36,23 @@ class LoginRequest(BaseModel):
     mfa_code: Optional[str] = None  # If provided, used when MFA challenge appears
     mfa_method: Optional[str] = "sms"  # "email" or "sms" - which method to use for code delivery
 
+class DirectVerificationRequest(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/verify/direct-usage")
+async def verify_direct_usage(request: DirectVerificationRequest):
+    """Explicit diagnostic only: one direct login; never change HA credentials."""
+    if _auth_lock.locked():
+        return {"success": False, "status": "authentication_busy"}
+    async with _auth_lock:
+        if _mfa_session is not None:
+            return {"success": False, "status": "verification_pending"}
+        from direct_verify import DirectVerifier
+        return await DirectVerifier().run(request.username, request.password)
+
+
 class MfaRequest(BaseModel):
     code: str
 
