@@ -11,6 +11,7 @@ CONF_COOKIE = "cookie"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 CONF_MFA_METHOD = "mfa_method"  # "email" or "sms"
+CONF_ALLOW_CREDENTIAL_RECOVERY = "allow_credential_recovery"
 
 # Addon configuration
 CONF_ADDON_URL = "addon_url"

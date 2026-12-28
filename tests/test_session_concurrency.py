@@ -54,7 +54,7 @@ def load_integration():
     modules['homeassistant.helpers.event'].async_track_time_change = track
     name = '_session_concurrency'
     login = types.ModuleType(name + '.auto_login')
-    for attr in ['get_fresh_cookies', 'complete_mfa_login', 'check_addon_health', 'resume_saved_session']:
+    for attr in ['get_fresh_cookies', 'complete_mfa_login', 'check_addon_health', 'resume_saved_session', 'recover_session']:
         setattr(login, attr, AsyncMock(return_value=None))
     login.MFA_REQUIRED = 'MFA_REQUIRED'
     modules[login.__name__] = login

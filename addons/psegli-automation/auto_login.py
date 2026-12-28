@@ -51,6 +51,7 @@ class PSEGAutoLogin:
         self.failure_stage = "initialization"
         self.mfa_failure = None
         self.fresh = False
+        self.unattended = False
         self.resume_diagnostics = {}
         self.state_path = Path("/data/sessions") / (hashlib.sha256(email.strip().lower().encode()).hexdigest() + ".json")
         
@@ -91,6 +92,15 @@ class PSEGAutoLogin:
         cookies = await self.context.cookies([self.final_dashboard])
         if not any(c["name"] == "MM_SID" and c["value"] for c in cookies):
             return False
+        if self.unattended:
+            from direct_verify import DirectVerifier
+            if not await DirectVerifier().protected(self.context):
+                return False
+            # APIRequestContext shares the browser jar; verification can rotate
+            # or delete cookies. Export only the post-verification snapshot.
+            cookies = await self.context.cookies([self.final_dashboard])
+            if not any(c["name"] == "MM_SID" and c["value"] for c in cookies):
+                return False
         self.target_cookies = cookies
         self.login_cookies = {c["name"]: c["value"] for c in cookies}
         state = await self.context.storage_state()
@@ -272,6 +282,8 @@ class PSEGAutoLogin:
     async def setup_browser(self) -> bool:
         """Initialize Playwright browser with stealth options."""
         try:
+            if self.unattended:
+                return await self.setup_ordinary_browser()
             _LOGGER.info("🚀 Initializing Playwright browser...")
             self.playwright = await async_playwright().start()
             
@@ -397,6 +409,28 @@ class PSEGAutoLogin:
             _LOGGER.error("Browser operation failed (details suppressed)")
             return False
     
+    async def rearm_after_manual(self):
+        """Explicit success only; check fresh protected data before rearming."""
+        try:
+            from direct_verify import DirectVerifier
+            from recovery import RecoveryGate
+            if await DirectVerifier().protected(self.context):
+                RecoveryGate(self.email).verified()
+        except Exception:
+            _LOGGER.warning("Recovery permission unchanged; verification or storage unavailable")
+
+    async def setup_ordinary_browser(self):
+        """Normal browser defaults; no stealth scripts/interception for recovery."""
+        self.playwright = await async_playwright().start()
+        self.browser = await self.playwright.chromium.launch(
+            headless=self.headless, args=['--no-sandbox', '--disable-dev-shm-usage'])
+        self.context = await self.browser.new_context(
+            storage_state=self.load_storage_state(),
+            user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
+            locale='en-US', timezone_id='America/New_York')
+        self.page = await self.context.new_page()
+        return True
+
     async def setup_request_interception(self):
         """Set up request interception to capture cookies and exceptional dashboard data."""
         try:
@@ -1011,6 +1045,7 @@ class PSEGAutoLogin:
                 return None
             
             if not self.fresh and await self.try_saved_session():
+                await self.rearm_after_manual()
                 return self.format_cookies_for_api()
 
             # Follow the realistic browsing pattern
@@ -1022,6 +1057,9 @@ class PSEGAutoLogin:
                 # Caller should use continue_after_mfa(code) - do NOT cleanup, keep browser alive
                 return "MFA_REQUIRED"
             
+            # Rearm only while the explicit manual browser is still open.
+            await self.rearm_after_manual()
+
             # Check if we got the cookies we need
             if self.login_cookies:
                 _LOGGER.info("✅ SUCCESS: Got cookies from realistic browsing pattern")

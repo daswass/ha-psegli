@@ -8,7 +8,7 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.yaml import load_yaml
 
-from .const import DOMAIN, CONF_COOKIE, CONF_USERNAME, CONF_PASSWORD, CONF_MFA_METHOD
+from .const import DOMAIN, CONF_COOKIE, CONF_USERNAME, CONF_PASSWORD, CONF_MFA_METHOD, CONF_ALLOW_CREDENTIAL_RECOVERY
 from .psegli import PSEGLIClient
 from .exceptions import InvalidAuth
 from .auto_login import get_fresh_cookies, complete_mfa_login, MFA_REQUIRED
@@ -166,6 +166,10 @@ class PSEGLIConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class PSEGLIOptionsFlow(config_entries.OptionsFlow):
     """PSEG Long Island options flow."""
 
+    def _saved_options(self):
+        """Merge only this flow's setting; retain unrelated current options."""
+        return {**self.config_entry.options, **getattr(self, "_pending_options", {})}
+
     async def async_step_init(
         self, user_input: dict[str, str] | None = None
     ) -> FlowResult:
@@ -173,6 +177,22 @@ class PSEGLIOptionsFlow(config_entries.OptionsFlow):
         errors = {}
 
         if user_input is not None:
+            self._pending_options = {
+                CONF_ALLOW_CREDENTIAL_RECOVERY: user_input.get(
+                    CONF_ALLOW_CREDENTIAL_RECOVERY,
+                    self.config_entry.options.get(CONF_ALLOW_CREDENTIAL_RECOVERY, False),
+                ),
+            }
+            # Saving policy alone must never submit credentials or request MFA.
+            # Manual authentication is a separate explicit checkbox/action.
+            if not user_input.get(CONF_COOKIE) and not user_input.get("refresh_session", False):
+                mfa_method = user_input.get(CONF_MFA_METHOD)
+                if mfa_method and mfa_method != self.config_entry.data.get(CONF_MFA_METHOD):
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry,
+                        data={**self.config_entry.data, CONF_MFA_METHOD: mfa_method},
+                    )
+                return self.async_create_entry(title="", data=self._saved_options())
             try:
                 # Get credentials from config entry
                 username = self.config_entry.data.get(CONF_USERNAME)
@@ -198,7 +218,7 @@ class PSEGLIOptionsFlow(config_entries.OptionsFlow):
                         {"notification_id": "psegli_auth_failed"},
                     )
                     
-                    return self.async_create_entry(title="", data={})
+                    return self.async_create_entry(title="", data=self._saved_options())
                 
                 # If no new cookie provided, try to get one from the addon
                 elif username and password:
@@ -245,7 +265,7 @@ class PSEGLIOptionsFlow(config_entries.OptionsFlow):
                             )
                             
                             _LOGGER.debug("Successfully obtained and validated fresh cookies from addon")
-                            return self.async_create_entry(title="", data={})
+                            return self.async_create_entry(title="", data=self._saved_options())
                         else:
                             errors["base"] = "addon_unavailable"
                     except Exception as e:
@@ -293,7 +313,7 @@ class PSEGLIOptionsFlow(config_entries.OptionsFlow):
                             "dismiss",
                             {"notification_id": "psegli_auth_failed"},
                         )
-                        return self.async_create_entry(title="", data={})
+                        return self.async_create_entry(title="", data=self._saved_options())
                     errors["base"] = "mfa_failed"
                 except InvalidAuth:
                     errors["base"] = "invalid_auth"
@@ -315,7 +335,9 @@ class PSEGLIOptionsFlow(config_entries.OptionsFlow):
     def _get_options_schema(self):
         """Return the schema for the options flow."""
         return vol.Schema({
-            vol.Optional(CONF_COOKIE, description="Leave empty to attempt automatic refresh via addon"): str,
+            vol.Optional(CONF_COOKIE, description="Optional replacement cookie"): str,
+            vol.Optional(CONF_ALLOW_CREDENTIAL_RECOVERY, default=self.config_entry.options.get(CONF_ALLOW_CREDENTIAL_RECOVERY, False)): bool,
+            vol.Optional("refresh_session", default=False, description="Sign in now via addon (may request MFA)"): bool,
             vol.Optional(
                 CONF_MFA_METHOD,
                 default=self.config_entry.data.get(CONF_MFA_METHOD, "sms"),

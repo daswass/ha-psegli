@@ -108,6 +108,48 @@ async def resume_session(request: ResumeRequest):
                     except (Exception, asyncio.CancelledError):
                         pass
 
+class RecoveryRequest(BaseModel):
+    username: str
+    password: str
+
+
+async def rearm_after_manual(browser):
+    """Only explicit authentication with fresh protected-data evidence rearms."""
+    await browser.rearm_after_manual()
+
+
+@app.post("/session/recover", response_model=LoginResponse)
+async def recover_session(request: RecoveryRequest):
+    """Opt-in caller: one ordinary primary login, never the interactive /login."""
+    if _auth_lock.locked():
+        return LoginResponse(success=False, error="Authentication busy; recovery skipped")
+    async with _auth_lock:
+        if _mfa_session is not None:
+            return LoginResponse(success=False, error="Verification pending; recovery skipped")
+        from recovery import RecoveryGate
+        from primary_recovery import primary_attempt
+        gate = RecoveryGate(request.username)
+        if not gate.reserve():
+            return LoginResponse(success=False, error="Recovery blocked or cooling down; manual authentication may be required")
+        browser = None
+        try:
+            browser = PSEGAutoLogin(email=request.username, password=request.password, headless=not HEADED)
+            browser.unattended = True
+            async def attempt():
+                return await browser.setup_browser() and await primary_attempt(browser)
+            if await asyncio.wait_for(attempt(), timeout=90):
+                cookies = browser.format_cookies_for_api()
+                if cookies:
+                    gate.verified()
+                    return LoginResponse(success=True, cookies=cookies)
+            return LoginResponse(success=False, error="Primary recovery stopped; manual authentication required; no code delivery requested")
+        except Exception:
+            return LoginResponse(success=False, error="Primary recovery uncertain; manual authentication required")
+        finally:
+            if browser is not None:
+                await browser.cleanup()
+
+
 @app.post("/login", response_model=LoginResponse)
 async def login(request: LoginRequest):
     async with _auth_lock:
@@ -182,6 +224,7 @@ async def _login_mfa_locked(request: MfaRequest):
         
         if cookies:
             logger.info("MFA successful, cookies obtained")
+            await rearm_after_manual(browser)
             return LoginResponse(success=True, cookies=cookies)
         else:
             failure = getattr(browser, "mfa_failure", None)

@@ -22,7 +22,7 @@ class IntegrationImport(unittest.TestCase):
         modules['homeassistant.helpers.update_coordinator'].DataUpdateCoordinator = object
         modules['homeassistant.helpers.update_coordinator'].UpdateFailed = Exception
         login = types.ModuleType('_integration_smoke.auto_login')
-        for name in ['get_fresh_cookies', 'complete_mfa_login', 'check_addon_health', 'resume_saved_session']:
+        for name in ['get_fresh_cookies', 'complete_mfa_login', 'check_addon_health', 'resume_saved_session', 'recover_session']:
             setattr(login, name, lambda *a, **kw: None)
         login.MFA_REQUIRED = 'MFA_REQUIRED'
         modules[login.__name__] = login
