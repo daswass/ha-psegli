@@ -5,6 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from functools import wraps
 
 import voluptuous as vol
 
@@ -16,6 +17,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import DOMAIN, CONF_USERNAME, CONF_PASSWORD, CONF_COOKIE, CONF_MFA_METHOD
 from .psegli import InvalidAuth, PSEGLIClient
+from .session import SessionLock
 from .statistics import async_import_usage, date_windows, directional_points, validate_window, LOCAL_TIME
 from .auto_login import get_fresh_cookies, complete_mfa_login, check_addon_health, MFA_REQUIRED, resume_saved_session
 
@@ -28,10 +30,21 @@ REFRESH_COOKIE_SCHEMA = vol.Schema({
     vol.Optional("restart", default=False): vol.Boolean(),
 })
 
+
+def session_transaction(function):
+    """Serialize lifecycle work with the same lock as service transactions."""
+    @wraps(function)
+    async def serialized(hass, entry):
+        lock = hass.data.setdefault(DOMAIN, {}).setdefault("statistics_lock", SessionLock())
+        async with lock:
+            return await function(hass, entry)
+    return serialized
+
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the PSEG Long Island component."""
     return True
 
+@session_transaction
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up PSEG Long Island from a config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -80,16 +93,48 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     
     # Listen for config changes (when user updates cookie via options)
     entry.async_on_unload(entry.add_update_listener(async_update_options))
-    
+
+    # An already-running options flow may update the entry during startup's
+    # validation await, before this listener exists. Reconcile its latest raw
+    # cookie now, after HTTP work has drained and while setup still owns the
+    # transaction; do not make an additional authentication request.
+    latest_cookie = entry.data.get(CONF_COOKIE, "")
+    if client.cookie != latest_cookie:
+        client.update_cookie(latest_cookie)
+
     def persist_session(current_client):
+        # An options/config-flow update can land while requests is in flight.
+        # Do not attach the old jar to the new raw cookie; its listener applies
+        # that cookie after acquiring this transaction's lock.
+        if current_client.cookie != entry.data.get(CONF_COOKIE, ""):
+            return
         state = current_client.export_session()
-        if state != entry.data.get("session_cookies"):
+        if (state != entry.data.get("session_cookies")
+                or current_client.cookie != entry.data.get("session_cookie_source")
+                or set(entry.data.get("session_bootstrap_names", [])) != current_client._bootstrap_names):
             hass.config_entries.async_update_entry(entry, data={**entry.data, "session_cookies": state, "session_cookie_source": current_client.cookie, "session_bootstrap_names": list(current_client._bootstrap_names)})
 
     persist_session(client)
 
-    # Serialize mutable Chart context and recorder offsets across imports.
-    statistics_lock = hass.data[DOMAIN].setdefault("statistics_lock", asyncio.Lock())
+    # One task-owned lock covers requests, cookie replacement, private state,
+    # Chart context and recorder offsets. Nested service helpers reuse ownership.
+    statistics_lock = hass.data[DOMAIN].setdefault("statistics_lock", SessionLock())
+
+    def session_service(function):
+        @wraps(function)
+        async def active_service(*args, **kwargs):
+            async with statistics_lock:
+                # Queued callbacks from an unloaded entry must not operate
+                # on a replacement client or write stale private state.
+                if hass.data.get(DOMAIN, {}).get(entry.entry_id) is not client:
+                    return
+                try:
+                    return await function(*args, **kwargs)
+                finally:
+                    # Includes rejected responses and drained cancelled HTTP
+                    # work. Never lose a rotation/deletion on those paths.
+                    persist_session(client)
+        return active_service
 
     async def async_update_statistics_manual(call: Any) -> None:
         """Import chronological, committed windows through the present."""
@@ -103,7 +148,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not isinstance(exports_only, bool):
             raise ValueError("exports_only must be a boolean")
         async with statistics_lock:
-            current_client = hass.data[DOMAIN][entry.entry_id]
+            current_client = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+            if current_client is None or current_client is not client:
+                return
             end = datetime.now(LOCAL_TIME)
             start = end - timedelta(days=days_back or 1)
             counts = {}
@@ -133,9 +180,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     
     # Register the cookie refresh service
+    @session_service
     async def async_refresh_cookie(call: Any) -> None:
         """Manually refresh the PSEG authentication cookie."""
         _LOGGER.debug("Cookie refresh service called")
+        source_cookie = entry.data.get(CONF_COOKIE, "")
         
         try:
             username = entry.data.get(CONF_USERNAME)
@@ -157,6 +206,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             cookies = await get_fresh_cookies(username, password, mfa_method=mfa_method,
                                               fresh=call.data.get("fresh", False),
                                               restart=call.data.get("restart", False))
+            if entry.data.get(CONF_COOKIE, "") != source_cookie:
+                return  # A newer config-flow/options cookie takes precedence.
             
             if cookies == MFA_REQUIRED:
                 channel = "phone" if mfa_method == "sms" else "email"
@@ -182,12 +233,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # Update the client with new cookie
                 current_client.update_cookie(cookie_string)
                 
-                # Also update the coordinator's client if it exists
-                if hasattr(entry, 'runtime_data') and entry.runtime_data:
-                    coordinator = entry.runtime_data
-                    if hasattr(coordinator, 'client'):
-                        coordinator.client.update_cookie(cookie_string)
-                        _LOGGER.debug("✅ Updated coordinator client cookie")
+                # Coordinator and services deliberately share this one client.
                 
                 _LOGGER.debug("✅ Updated client session headers")
                 
@@ -202,6 +248,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 
                 # Test the new cookie
                 await current_client.test_connection()
+                persist_session(current_client)
                 _LOGGER.debug("New cookie validation successful")
                 
                 # Fetch and save energy data with the new cookie
@@ -261,8 +308,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         schema=REFRESH_COOKIE_SCHEMA,
     )
     
+    @session_service
     async def async_enter_mfa_code(call: Any) -> None:
         """Complete MFA by entering the verification code from email or SMS."""
+        source_cookie = entry.data.get(CONF_COOKIE, "")
         code = call.data.get("code", "").strip()
         if not code:
             _LOGGER.error("No MFA code provided")
@@ -271,18 +320,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.error("Addon not available - cannot complete MFA")
             return
         cookies = await complete_mfa_login(code)
+        if entry.data.get(CONF_COOKIE, "") != source_cookie:
+            return
         if cookies:
-            hass.config_entries.async_update_entry(
-                entry,
-                data={**entry.data, CONF_COOKIE: cookies, "session_cookies": []},
-            )
             if entry.entry_id in hass.data.get(DOMAIN, {}):
                 current_client = hass.data[DOMAIN][entry.entry_id]
                 current_client.update_cookie(cookies)
-                if hasattr(entry, "runtime_data") and entry.runtime_data:
-                    coordinator = entry.runtime_data
-                    if hasattr(coordinator, "client"):
-                        coordinator.client.update_cookie(cookies)
+                state = current_client.export_session()
+                bootstrap_names = list(current_client._bootstrap_names)
+            else:
+                state, bootstrap_names = [], []
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_COOKIE: cookies,
+                             "session_cookies": state, "session_cookie_source": cookies,
+                             "session_bootstrap_names": bootstrap_names},
+            )
             await hass.services.async_call(
                 "persistent_notification",
                 "dismiss",
@@ -327,28 +379,54 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     
     renewal_lock = asyncio.Lock()
 
+    async def async_validate_renewal(current_client, cookies, source_cookie):
+        """Stage a candidate under transaction ownership; roll back if uncommitted."""
+        previous_state = current_client.export_session()
+        previous_bootstrap = current_client._bootstrap_names.copy()
+        accepted = False
+        current_client.update_cookie(cookies)
+        try:
+            await current_client.test_connection()
+            accepted = entry.data.get(CONF_COOKIE, "") == source_cookie
+            return accepted
+        except Exception:
+            return False
+        finally:
+            if not accepted:
+                # test_connection drains cancelled executor work first. Restore
+                # the original source and exact scoped jar (including deletions
+                # from its failed check), not reconstructed bootstrap cookies.
+                # A newer options cookie remains untouched in the config entry
+                # and its listener applies it after this transaction releases.
+                current_client.update_cookie(source_cookie)
+                current_client.restore_session(previous_state)
+                current_client._bootstrap_names = previous_bootstrap
+
     # Set up scheduled cookie refresh at XX:00 and XX:30
+    @session_service
     async def async_scheduled_cookie_refresh() -> None:
         """Refresh data using the saved session; never send unattended MFA codes."""
         current_client = hass.data.get(DOMAIN, {}).get(entry.entry_id)
         if current_client is None:
             return
+        source_cookie = current_client.cookie
+        if entry.data.get(CONF_COOKIE, "") != source_cookie:
+            return  # Let the waiting options listener apply its newer cookie.
         try:
             await current_client.test_connection()
         except InvalidAuth:
             persist_session(current_client)
+            if entry.data.get(CONF_COOKIE, "") != source_cookie:
+                return
             # Bounded to one saved-state-only attempt per scheduled tick. Never
             # call /login here; an expired IdP must require an explicit user action.
             if not renewal_lock.locked():
                 async with renewal_lock:
                     cookies = await resume_saved_session(entry.data.get(CONF_USERNAME, ""))
+                    if entry.data.get(CONF_COOKIE, "") != source_cookie:
+                        return
                     if cookies:
-                        current_client.update_cookie(cookies)
-                        try:
-                            await current_client.test_connection()
-                        except Exception:
-                            persist_session(current_client)
-                        else:
+                        if await async_validate_renewal(current_client, cookies, source_cookie):
                             hass.config_entries.async_update_entry(entry, data={
                                 **entry.data, CONF_COOKIE: cookies,
                                 "session_cookie_source": cookies,
@@ -358,6 +436,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                 {"notification_id": "psegli_auth_required"})
                             await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
                             return
+            if entry.data.get(CONF_COOKIE, "") != source_cookie:
+                return
             _LOGGER.warning("PSEG session expired; manual reauthentication required. "
                             "Scheduled login skipped to avoid repeated MFA messages.")
             await hass.services.async_call(
@@ -371,6 +451,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return
         except Exception:
             _LOGGER.warning("PSEG session check failed; not starting another login")
+            return
+        if entry.data.get(CONF_COOKIE, "") != source_cookie:
             return
         persist_session(current_client)
         await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
@@ -451,6 +533,7 @@ class PSEGCoordinator(DataUpdateCoordinator):
             _LOGGER.error("Failed to update PSEG data: %s", e)
             raise UpdateFailed(f"Failed to update PSEG data: {e}")
 
+@session_transaction
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Update options for PSEG Long Island."""
     client = hass.data.get(DOMAIN, {}).get(entry.entry_id)
@@ -463,24 +546,22 @@ async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    # Unload the coordinator
-    if entry.runtime_data:
-        await entry.runtime_data.async_shutdown()
-    
-    # Clean up coordinator reference from hass.data
-    if DOMAIN in hass.data and 'coordinator' in hass.data[DOMAIN]:
-        del hass.data[DOMAIN]['coordinator']
-    
+    # Cancel/drain ticks before acquiring their lock; otherwise unload could
+    # deadlock waiting for a cancelled executor owner to finish.
     tasks = hass.data.get(DOMAIN, {}).get("scheduled_tasks", {}).pop(entry.entry_id, set())
     for task in list(tasks):
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
-
-    # Remove the services
-    hass.services.async_remove(DOMAIN, "update_statistics")
-    hass.services.async_remove(DOMAIN, "refresh_cookie")
-    hass.services.async_remove(DOMAIN, "enter_mfa_code")
+    # Coordinator shutdown may wait for a service task that needs the lock.
+    if entry.runtime_data:
+        await entry.runtime_data.async_shutdown()
+    lock = hass.data.setdefault(DOMAIN, {}).setdefault("statistics_lock", SessionLock())
+    async with lock:
+        hass.data[DOMAIN].pop('coordinator', None)
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        hass.services.async_remove(DOMAIN, "update_statistics")
+        hass.services.async_remove(DOMAIN, "refresh_cookie")
+        hass.services.async_remove(DOMAIN, "enter_mfa_code")
     
     return True

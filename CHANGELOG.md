@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.17 (unreleased; integration only)
+
+- Use the standard requests/cookiejar parser to reconcile bootstrap cookies by the response's actual domain and path, including deletion records. A Set-Cookie without Path on /Dashboard/Chart is scoped to /Dashboard, not /. Preserve same-name root seeds until a root-scoped rotation or deletion replaces them.
+- Coordinate imports, scheduled connection checks, explicit refresh/MFA completion, options updates, setup, unload and private session persistence under one task-owned transaction lock. Reuse the existing client; roll back failed/cancelled renewal candidates and reject stale browser results after a newer options cookie arrives.
+- Drain cancelled HTTP executor work before releasing session ownership, without blocking Home Assistant's event loop or starting additional requests. Keep existing recorder-import serialization.
+- Add offline regressions using real requests preparation/response hooks and deterministic executor barriers. No provider authentication, MFA, browser automation, retry policy, schedule, service schema or HA configuration changes.
+- These are confirmed correctness fixes, **not a demonstrated fix for the observed approximately 37-minute authentication failure**. Persistent authentication's root cause remains unproven. No live authentication or deployment was performed.
+- Integration version 2.4.17 avoids existing release tags v2.4.15 and v2.4.16; the automation app stays 2.4.16. After review and merge, release/tag v2.4.17 for HACS and update the integration only. Do not deploy or backfill as part of this PR.
+
 ## 2.4.14
 
 - Automation app 2.4.14: replace post-login/MFA network-idle requirements with bounded verification of the exact energy dashboard, a nonempty verification token, and its session cookie. Continuing background traffic must not invalidate a ready session (issue #17).
