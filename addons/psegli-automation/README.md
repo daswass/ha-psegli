@@ -157,3 +157,20 @@ HA tries this endpoint once on a scheduled expired-session tick. Cookies are
 validated before success, persisted privately, and followed by the normal data
 import. Otherwise a manual-authentication notice remains. Both app and integration
 must be updated; an old app returns 404 without falling back to credential login.
+
+### 2.4.15 saved-identity account bootstrap
+
+Saved-only renewal now allows three seconds for direct energy Dashboard evidence,
+then visits the canonical account `/user/login` SSO bootstrap. Only an exact HTTPS
+account dashboard landing permits the energy widget redirect. A login/MFA challenge
+or bootstrap timeout stops without credential entry, factor selection, or code
+delivery. Final energy evidence remains required before private state is replaced.
+The existing 75-second operation cap remains; final readiness is capped at seven
+seconds to accommodate the added bootstrap within that budget.
+
+This fixes a missing renewal navigation step, not a demonstrated provider session
+lifetime. Browser state can still be rejected server-side even when cookie expiry
+attributes are absent or in the future. Durable recovery must be verified live
+after a normal session ages and after an app restart; offline tests are not proof.
+Issue #17 also contains a separate public-homepage `#login` selector timeout before
+credential submission, which this saved-only change does not alter.

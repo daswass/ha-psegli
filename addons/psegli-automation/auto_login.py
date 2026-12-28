@@ -176,6 +176,15 @@ class PSEGAutoLogin:
             return "account_dashboard" if u.path.startswith("/dashboards") else "account_other"
         return "other"
 
+    @staticmethod
+    def is_account_dashboard(url):
+        """Exact trusted account landing route, never a substring match."""
+        target = urlparse(str(url))
+        return (target.scheme == "https" and target.hostname == "myaccount.psegliny.com"
+                and target.port in (None, 443) and target.username is None
+                and (target.path.rstrip("/") == "/dashboards"
+                     or target.path.startswith("/dashboards/")))
+
     async def try_saved_session(self) -> bool:
         self.resume_diagnostics = {"stage": "load_state", **self.saved_session_metadata()}
         if not self.load_storage_state():
@@ -184,15 +193,26 @@ class PSEGAutoLogin:
             self.resume_diagnostics["stage"] = "energy_dashboard"
             await self.page.goto(self.final_dashboard, wait_until="domcontentloaded", timeout=20000)
             self.resume_diagnostics["direct_location"] = self.safe_page_location()
-            if await self.capture_verified_session():
+            if await self.wait_for_verified_dashboard(timeout=3):
                 self.resume_diagnostics["result"] = "authenticated"
                 return True
-            # Existing saved-state-only flow: diagnostics do not add navigation,
-            # submit forms, click verification factors, or request credentials.
+            # Give saved IdP identity the normal account SSO bootstrap. The
+            # widget alone cannot renew an expired account application session.
+            # Navigation only: never fill credentials or interact with MFA.
+            self.resume_diagnostics["stage"] = "account_sso_bootstrap"
+            await self.page.goto(self.login_page_url, wait_until="domcontentloaded", timeout=15000)
+            try:
+                await self.page.wait_for_url(self.is_account_dashboard,
+                                             wait_until="domcontentloaded", timeout=10000)
+            except Exception:
+                self.resume_diagnostics["bootstrap_location"] = self.safe_page_location()
+                self.resume_diagnostics["result"] = "account_authentication_required"
+                return False
+            self.resume_diagnostics["bootstrap_location"] = self.safe_page_location()
             self.resume_diagnostics["stage"] = "account_energy_redirect"
             await self.page.goto(self.mysmartenergy_redirect, wait_until="domcontentloaded", timeout=20000)
             self.resume_diagnostics["redirect_location"] = self.safe_page_location()
-            result = await self.wait_for_verified_dashboard()
+            result = await self.wait_for_verified_dashboard(timeout=7)
             self.resume_diagnostics["result"] = "authenticated" if result else "not_authenticated"
             return result
         except Exception as exc:

@@ -186,12 +186,13 @@ class SessionDiagnostics(unittest.IsolatedAsyncioTestCase):
         c=browser.PSEGAutoLogin('fake','fake')
         for url in ['https://id.myaccount.psegliny.com/SECRET_PATH?token=SECRET#SECRET','https://evil.invalid/SECRET','https://mysmartenergy.psegliny.com/Dashboard?code=SECRET']:
             c.page=types.SimpleNamespace(url=url);self.assertNotIn('SECRET',c.safe_page_location())
-    async def test_saved_probe_has_exact_existing_two_navigations(self):
+    async def test_saved_probe_bootstraps_account_before_widget(self):
         c=browser.PSEGAutoLogin('fake','fake');c.load_storage_state=MagicMock(return_value={'cookies':[],'origins':[]})
-        c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/oauth2/SECRET?token=SECRET',goto=AsyncMock())
-        c.capture_verified_session=AsyncMock(return_value=False)
+        c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/oauth2/SECRET?token=SECRET',goto=AsyncMock(),wait_for_url=AsyncMock())
+        c.wait_for_verified_dashboard=AsyncMock(return_value=False)
         self.assertFalse(await c.try_saved_session())
-        self.assertEqual(c.page.goto.await_count,2)
+        self.assertEqual(c.page.goto.await_count,3)
+        self.assertEqual([call.args[0] for call in c.page.goto.await_args_list], [c.final_dashboard,c.login_page_url,c.mysmartenergy_redirect])
         self.assertEqual(c.resume_diagnostics['redirect_location'],'identity_provider')
         self.assertNotIn('SECRET',str(c.resume_diagnostics))
     async def test_probe_exception_excludes_exception_message(self):
