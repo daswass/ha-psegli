@@ -8,6 +8,21 @@ SOURCE = Path(__file__).resolve().parents[1] / 'custom_components/psegli/__init_
 TREE = ast.parse(SOURCE.read_text())
 SETUP = next(n for n in TREE.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'async_setup_entry')
 def extract(name, env, nested=True):
+    from functools import wraps
+    import test_chart_series  # Initialize the shared offline client package.
+    from chart_client.session import SessionLock
+    env.update(wraps=wraps, SessionLock=SessionLock)
+    env.setdefault('statistics_lock', SessionLock())
+    env.setdefault('CONF_COOKIE', 'cookie')
+    if 'hass' in env and 'entry' in env:
+        env.setdefault('client', env['hass'].data['psegli'].get(env['entry'].entry_id))
+        if env['client'] is not None and not hasattr(env['client'], 'cookie'):
+            env['client'].cookie = env['entry'].data.get('cookie', '')
+    for scope, helper in [(TREE.body, 'session_transaction'), (SETUP.body, 'session_service')]:
+        node = next(n for n in scope if isinstance(n, ast.FunctionDef) and n.name == helper)
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<offline>', 'exec'), env)
+    helper = next(n for n in SETUP.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'async_validate_renewal')
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), '<offline>', 'exec'), env)
     fn = next(n for n in (SETUP.body if nested else TREE.body) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
     exec(compile(ast.Module(body=[fn], type_ignores=[]), '<offline>', 'exec'), env)
     return env[name]

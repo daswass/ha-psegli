@@ -22,7 +22,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.persist = MagicMock()
         self.writer = AsyncMock(return_value={'psegli:off_peak_usage': 1})
         self.hass = types.SimpleNamespace(is_running=True, data={'psegli': {'entry': client}})
-        env = dict(HomeAssistantError=FakeHomeAssistantError, Any=object, hass=self.hass, entry=types.SimpleNamespace(entry_id='entry'),
+        env = dict(client=client, HomeAssistantError=FakeHomeAssistantError, Any=object, hass=self.hass, entry=types.SimpleNamespace(entry_id='entry'),
                    DOMAIN='psegli', _LOGGER=MagicMock(), statistics_lock=asyncio.Lock(),
                    datetime=datetime, timedelta=timedelta, LOCAL_TIME=pseg.LOCAL_TIME,
                    date_windows=pseg.date_windows, directional_points=pseg.directional_points,

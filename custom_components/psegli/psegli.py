@@ -6,11 +6,11 @@ import math
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional, List
-import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import urlparse
 from http.cookies import SimpleCookie
-from requests.cookies import create_cookie
+from requests.cookies import create_cookie, MockRequest, MockResponse
 
 import requests
 from bs4 import BeautifulSoup
@@ -18,8 +18,24 @@ from bs4 import BeautifulSoup
 from .const import ATTR_COMPARISON, ATTR_DESCRIPTION, ATTR_LAST_UPDATE
 from .exceptions import InvalidAuth
 from .statistics import portal_timestamp
+from .session import async_session_job
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class _CookieScopes(CookieJar):
+    """Observe standard-parser deletion scopes as well as live cookies."""
+
+    def __init__(self, policy):
+        super().__init__(policy)
+        self.deleted = []
+
+    def clear(self, domain=None, path=None, name=None):
+        # CookieJar.make_cookies calls clear for expired Set-Cookie records
+        # instead of returning them. Preserve the fully resolved scope only.
+        if domain is not None and path is not None and name is not None:
+            self.deleted.append((domain, path, name))
+        super().clear(domain, path, name)
 
 
 def _meter_columns(series: list) -> list:
@@ -168,20 +184,24 @@ class PSEGLIClient:
             return response
         raw = getattr(response.raw, "headers", None)
         headers = raw.getlist("Set-Cookie") if raw is not None else []
+        message = Message()
         for header in headers:
-            parsed = SimpleCookie()
-            parsed.load(header)
-            for name, item in parsed.items():
-                domain = (item["domain"] or host).lstrip(".").lower()
-                path = item["path"] or "/"
-                if (name in self._bootstrap_names and path == "/"
-                        and (host == domain or host.endswith("." + domain))
-                        and domain in {host, "psegliny.com"}):
-                    try:
-                        self.session.cookies.clear(host, "/", name)
-                    except KeyError:
-                        pass
-                    self._bootstrap_names.discard(name)
+            message.add_header("Set-Cookie", header)
+        request = MockRequest(requests.Request("GET", response.url).prepare())
+        policy = DefaultCookiePolicy()
+        jar = _CookieScopes(policy)
+        # Let the same standard parser used by requests derive default paths,
+        # domain/host-only scope and expiry/deletion semantics.
+        cookies = jar.make_cookies(MockResponse(message), request)
+        scopes = [(c.domain, c.path, c.name) for c in cookies if policy.set_ok(c, request)]
+        for domain, path, name in scopes + jar.deleted:
+            if (name in self._bootstrap_names and path == "/"
+                    and domain.lstrip(".") in {host, "psegliny.com"}):
+                try:
+                    self.session.cookies.clear(host, "/", name)
+                except KeyError:
+                    pass
+                self._bootstrap_names.discard(name)
         return response
 
     def export_session(self):
@@ -251,13 +271,7 @@ class PSEGLIClient:
 
     async def test_connection(self) -> bool:
         """Test the connection to PSEG (async wrapper)."""
-        try:
-            loop = asyncio.get_running_loop()
-            with ThreadPoolExecutor() as executor:
-                return await loop.run_in_executor(executor, self._test_connection_sync)
-        except RuntimeError:
-            # Fallback for when there's no running loop
-            return self._test_connection_sync()
+        return await async_session_job(self._test_connection_sync)
 
     def _get_dashboard_page(self) -> tuple[str, str]:
         """Get the Dashboard page and extract RequestVerificationToken."""
@@ -372,9 +386,7 @@ class PSEGLIClient:
 
     async def get_usage_data(self, start_date: Optional[datetime] = None, end_date: Optional[datetime] = None, days_back: int = 0) -> Dict[str, Any]:
         """Get usage data from PSEG (async wrapper)."""
-        loop = asyncio.get_event_loop()
-        with ThreadPoolExecutor() as executor:
-            return await loop.run_in_executor(executor, self._get_usage_data_sync, start_date, end_date, days_back)
+        return await async_session_job(self._get_usage_data_sync, start_date, end_date, days_back)
 
     def _parse_data(self, widget_data: Dict[str, Any], chart_data: Dict[str, Any]) -> Dict[str, Any]:
         """Parse the widget and chart data."""
