@@ -194,7 +194,7 @@ class Endpoint(unittest.IsolatedAsyncioTestCase):
         for outcome in ("fake-cookie", RuntimeError("secret"), asyncio.CancelledError()):
             with self.subTest(outcome=type(outcome).__name__):
                 api = self.api()
-                fake = types.SimpleNamespace(continue_after_mfa=AsyncMock(), cleanup=AsyncMock())
+                fake = types.SimpleNamespace(continue_after_mfa=AsyncMock(), cleanup=AsyncMock(), rearm_after_manual=AsyncMock())
                 if isinstance(outcome, BaseException): fake.continue_after_mfa.side_effect = outcome
                 else: fake.continue_after_mfa.return_value = outcome
                 api._mfa_session = fake

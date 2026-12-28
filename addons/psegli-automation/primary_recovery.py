@@ -1,0 +1,106 @@
+"""Ordinary primary-account credential flow, separate from interactive MFA.
+
+No stealth setup, factor selection, code delivery or challenge-solving actions.
+Uses the existing account's private storage state and stable user agent.
+"""
+import asyncio
+from urllib.parse import urlparse, parse_qs
+import json
+
+IDENTITY = "id.myaccount.psegliny.com"
+
+
+def identity_page(url):
+    u = urlparse(str(url))
+    return (u.scheme == "https" and u.hostname == IDENTITY
+            and u.port in (None, 443) and u.username is None)
+
+
+async def visible(page, selector):
+    for item in await page.locator(selector).all():
+        if await item.is_visible():
+            return True
+    return False
+
+
+async def human_action(page):
+    # Visible elements only: hidden OTP templates/passive CAPTCHA anchors are
+    # not a challenge. Unknown pages/errors still stop without another action.
+    return await visible(page, 'input[autocomplete="one-time-code"], input[name="credentials.passcode"], input[name="passcode"], [data-se="authenticator-verification"], [data-se="authenticator-enroll-list"], iframe[title*="challenge" i], iframe[src*="/bframe"], [role="alert"], .o-form-error-container')
+
+
+async def primary_attempt(browser, timeout=40):
+    """At most one normal LOG IN click; no factor UI is ever interacted with."""
+    page = browser.page
+    submitted = False
+    response_complete = asyncio.Event()
+    credential_request = None
+
+    def request_seen(request):
+        nonlocal credential_request
+        if not submitted or credential_request is not None:
+            return
+        if request.method != "POST" or not identity_page(request.url):
+            return
+        # Correlate the actual credential-bearing request emitted by the normal
+        # UI, without assuming an undocumented endpoint or logging its payload.
+        # Form/JSON only; unknown encodings fail closed. No provider API calls.
+        try:
+            raw = request.post_data or ""
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = parse_qs(raw)
+            def values(item):
+                if isinstance(item, dict):
+                    return [v for child in item.values() for v in values(child)]
+                if isinstance(item, list):
+                    return [v for child in item for v in values(child)]
+                return [item] if isinstance(item, str) else []
+            submitted_values = values(body)
+            if browser.password and browser.password in submitted_values:
+                credential_request = request
+        except Exception:
+            pass
+
+    async def response_seen(response):
+        # Only the exact request observed carrying the password may complete.
+        if credential_request is not None and response.request is credential_request:
+            try:
+                await response.finished()
+                response_complete.set()
+            except Exception:
+                pass
+
+    page.on("request", request_seen)
+    page.on("response", response_seen)
+    try:
+        await page.goto(browser.login_page_url, wait_until="domcontentloaded", timeout=20000)
+        deadline = asyncio.get_running_loop().time() + timeout
+        while asyncio.get_running_loop().time() < deadline:
+            if browser.is_account_dashboard(page.url):
+                if submitted and not response_complete.is_set():
+                    await asyncio.sleep(0.2)
+                    continue
+                await page.goto(browser.mysmartenergy_redirect, wait_until="domcontentloaded", timeout=20000)
+                return await browser.wait_for_verified_dashboard(timeout=15)
+            if not identity_page(page.url) or await human_action(page):
+                return False
+            if not submitted:
+                username = page.locator('input[name="username"]:visible, input[type="email"]:visible').first
+                password = page.locator('input[name="password"]:visible, input[type="password"]:visible').first
+                button = page.get_by_role("button", name="LOG IN", exact=True)
+                if await username.count() and await password.count() and await button.count() == 1:
+                    await username.fill(browser.email)
+                    await password.fill(browser.password)
+                    # Provider-supported remember-device options are not guessed.
+                    # Existing trusted cookies/local storage are loaded unchanged.
+                    if await human_action(page) or not identity_page(page.url):
+                        return False
+                    submitted = True  # Never click a second time, even on timeout.
+                    await button.click(timeout=5000)
+            await asyncio.sleep(0.2)
+        return False
+    finally:
+        page.remove_listener("request", request_seen)
+        page.remove_listener("response", response_seen)

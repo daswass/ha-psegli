@@ -1,0 +1,80 @@
+# Bounded primary-account recovery (2.4.18)
+
+## Confirmed history, not an expiry diagnosis
+
+9599072 called credential login when scheduled session validation failed. #22
+(c5e3a13, 2.4.9) deliberately removed this fallback because interactive login
+could select a factor and send another verification message at every rejection.
+#23 (b0e5711) added saved-identity-only renewal. That path cannot authenticate when
+both application and saved IdP sessions are rejected. This explains the missing
+credential fallback, **not why a particular primary session expired after ~37
+minutes**. Neither a bad primary password nor a universal MFA requirement has
+been established.
+
+## Activation and contract
+
+Upgrade **both** integration and automation app to 2.4.18 after review/merge.
+In PSEG Long Island Configure, explicitly enable allow_credential_recovery.
+Existing installations remain saved-session-only by default. Saving this option
+must not start login or send a code. Manual sign-in now requires checking
+refresh_session explicitly (or calling refresh_cookie). Existing primary credentials are reused;
+secondary/direct-verification profiles are neither read nor modified.
+
+On scheduled connection rejection:
+
+1. Keep scoped HTTP cookie rotation and ordinary validation first.
+2. Try existing saved-only /session/resume.
+3. Only when enabled, call separate /session/recover with primary credentials.
+4. Atomically persist account-specific manual_required **before browser work**.
+5. Load that account's private Playwright cookies/local storage into a normal
+   browser with the existing stable user agent. Navigate the ordinary account
+   login. At most one visible LOG IN click; observe completion of an IdP POST
+   before accepting the account landing page. No arbitrary sleep decides success.
+6. Stop at visible OTP/factor/CAPTCHA/error or any unknown/unfinished result.
+   Never select a factor, click Send/Resend, submit a code, solve CAPTCHA, invoke
+   provider callbacks, use stealth scripts, or retry a credential submission.
+7. Require exact HTTPS energy dashboard, token, MM_SID and fresh protected
+   ChartData containing numeric meter observations before saving state or
+   reporting automatic success. HA independently validates the candidate under
+   the existing serialized session transaction and rejects stale results.
+8. Verified success rearms with durable 30-minute cooldown. Failure, timeout,
+   cancellation, process death, corrupt/unreadable record or uncertain response
+   stays blocked across polls/restarts. No timed retry after failed credentials.
+   Explicit manual login plus fresh protected-data verification is the supported
+   rearm path; changing options/host/password or restarting is not.
+
+Private /data/recovery/<account-hash>.json holds only version, fixed state and
+cooldown epoch (0600 in 0700 directory, atomic replace + fsync). No credentials,
+cookies or account identifier. Do not delete it to "fix" a challenge. A missing
+initial record permits one opted-in attempt. The global app auth lock prevents
+overlapping manual/saved/direct/recovery browsers; HA session ownership preserves
+cookie/history concurrency fixes.
+
+PSEG may itself send a challenge as part of normal credential submission. We
+cannot promise no provider-generated message or perpetual MFA-free access. This
+code never initiates factor/code-delivery actions. Provider-required human
+verification remains explicit manual work, not a background loop. No guessed
+Remember Device control or fabricated trust/refresh token is added.
+
+## Deployment acceptance (operator, after merge)
+
+No live provider operation is part of offline tests or PR preparation.
+
+- Back up installed files/private HA/app state; verify source commit and both
+  versions. Preserve primary credentials and all secondary access.
+- Enable only primary opt-in without invoking Configure's sign-in action.
+- At most one controlled primary recovery when scheduled session is rejected.
+  If blocked/challenged, stop and request manual participation; do not force
+  reset/retry or request a new code unattended.
+- Require fresh protected ChartData plus actual HA import completion, not HTTP
+  200/dashboard URL/service acceptance. Check import/export, tariffs, unique
+  statistic IDs, existing recorder history and no backfill.
+- Observe next scheduled :00/:30 polls beyond previous ~37min failure interval;
+  verify no credential loop or code-delivery interactions.
+- Authorized app/Core restart: verify normal data collection and persisted
+  cooldown/blocked state without another login. Record commit, versions,
+  timestamps, outcome categories/import completion only; redact identity,
+  query URLs, credentials, cookies and OTP values.
+- First recovery success is not proof of long-term renewal. Keep an active
+  completion/watch path until scheduled-poll and restart checks finish, or
+  report the concrete outstanding operator/provider blocker.

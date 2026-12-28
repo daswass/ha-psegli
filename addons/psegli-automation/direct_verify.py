@@ -4,6 +4,7 @@ import hashlib
 import math
 import os
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -58,6 +59,7 @@ class DirectVerifier:
     async def protected(self, context):
         try:
             r = await context.request.get(ORIGIN + "/Dashboard/ChartData",
+                                          params={"_": int(time.time() * 1000)},
                                           headers={"X-Requested-With": "XMLHttpRequest", "Cache-Control": "no-cache"},
                                           timeout=15000)
             return r.status == 200 and trusted(r.url, "/Dashboard/ChartData") and chart_valid(await r.json())

@@ -2,11 +2,13 @@
 
 A Home Assistant integration for PSEG Long Island that provides automated energy usage data collection and statistics updates using a dedicated automation addon.
 
+For opt-in bounded primary-account recovery in 2.4.18, see [recovery policy and deployment checks](docs/primary-recovery.md). Saving recovery policy does not initiate login; provider-required MFA remains manual.
+
 ## 🚀 **Architecture Overview**
 
 This integration uses a **two-component approach**:
 
-1. **PSEG Long Island Automation Addon**: Handles automated login, reCAPTCHA bypass, and cookie management
+1. **PSEG Long Island Automation Addon**: Handles browser login, explicit human verification, and cookie management
 2. **PSEG Long Island Integration**: Lightweight component that fetches energy data using the addon's authentication
 
 ### **How It Works:**
@@ -132,7 +134,7 @@ If the `psegli.enter_mfa_code` action doesn't appear in Developer Tools > Action
 
 1. **Reload the integration** – Go to Settings > Integrations > PSEG Long Island > ⋮ > Reload
 
-2. **Use Options flow** – You can still complete MFA via Settings > Integrations > PSEG Long Island > ⋮ > Options (leave cookie empty, Submit, then enter the code)
+2. **Use Options flow** – You can still complete MFA via Settings > Integrations > PSEG Long Island > ⋮ > Options (leave cookie empty, explicitly check `refresh_session`, Submit, then enter the code)
 
 ### **Data Not Updating**
 

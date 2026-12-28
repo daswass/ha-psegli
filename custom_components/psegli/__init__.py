@@ -19,7 +19,7 @@ from .const import DOMAIN, CONF_USERNAME, CONF_PASSWORD, CONF_COOKIE, CONF_MFA_M
 from .psegli import InvalidAuth, PSEGLIClient
 from .session import SessionLock
 from .statistics import async_import_usage, date_windows, directional_points, validate_window, LOCAL_TIME
-from .auto_login import get_fresh_cookies, complete_mfa_login, check_addon_health, MFA_REQUIRED, resume_saved_session
+from .auto_login import get_fresh_cookies, complete_mfa_login, check_addon_health, MFA_REQUIRED, resume_saved_session, recover_session
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -379,7 +379,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     
     renewal_lock = asyncio.Lock()
 
-    async def async_validate_renewal(current_client, cookies, source_cookie):
+    async def async_validate_renewal(current_client, cookies, source_cookie, unchanged=None):
         """Stage a candidate under transaction ownership; roll back if uncommitted."""
         previous_state = current_client.export_session()
         previous_bootstrap = current_client._bootstrap_names.copy()
@@ -387,7 +387,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         current_client.update_cookie(cookies)
         try:
             await current_client.test_connection()
-            accepted = entry.data.get(CONF_COOKIE, "") == source_cookie
+            accepted = (entry.data.get(CONF_COOKIE, "") == source_cookie
+                        and (unchanged is None or unchanged()))
             return accepted
         except Exception:
             return False
@@ -410,49 +411,77 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if current_client is None:
             return
         source_cookie = current_client.cookie
+        # Config flows can update data/options without acquiring our lock. Take
+        # a complete snapshot so a late result cannot overwrite newer settings,
+        # credentials, or an opt-out even when the raw cookie is unchanged.
+        source_data = dict(entry.data)
+        source_options = dict(getattr(entry, "options", {}))
+
+        def unchanged():
+            return (dict(entry.data) == source_data
+                    and dict(getattr(entry, "options", {})) == source_options)
+
         if entry.data.get(CONF_COOKIE, "") != source_cookie:
             return  # Let the waiting options listener apply its newer cookie.
         try:
             await current_client.test_connection()
         except InvalidAuth:
+            unchanged_before_persist = unchanged()
             persist_session(current_client)
-            if entry.data.get(CONF_COOKIE, "") != source_cookie:
+            # Persisting the failed check's jar is our own update; preserve it
+            # in the snapshot, but never absorb an external change.
+            if not unchanged_before_persist:
                 return
+            source_data = dict(entry.data)
             # Bounded to one saved-state-only attempt per scheduled tick. Never
-            # call /login here; an expired IdP must require an explicit user action.
+            # call /login here. Credential recovery is separately opt-in and
+            # governed by the addon's persistent account-specific breaker.
             if not renewal_lock.locked():
                 async with renewal_lock:
-                    cookies = await resume_saved_session(entry.data.get(CONF_USERNAME, ""))
-                    if entry.data.get(CONF_COOKIE, "") != source_cookie:
+                    cookies = await resume_saved_session(source_data.get(CONF_USERNAME, ""))
+                    if not unchanged():
                         return
+                    accepted = False
                     if cookies:
-                        if await async_validate_renewal(current_client, cookies, source_cookie):
-                            hass.config_entries.async_update_entry(entry, data={
-                                **entry.data, CONF_COOKIE: cookies,
-                                "session_cookie_source": cookies,
-                                "session_cookies": current_client.export_session(),
-                                "session_bootstrap_names": list(current_client._bootstrap_names)})
-                            await hass.services.async_call("persistent_notification", "dismiss",
-                                {"notification_id": "psegli_auth_required"})
-                            await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
+                        accepted = await async_validate_renewal(current_client, cookies, source_cookie, unchanged)
+                    if not unchanged():
+                        return
+                    if (not accepted
+                            and source_options.get("allow_credential_recovery", False) is True
+                            and source_data.get(CONF_USERNAME)
+                            and source_data.get("password")):
+                        cookies = await recover_session(source_data[CONF_USERNAME], source_data["password"])
+                        if not unchanged():
                             return
-            if entry.data.get(CONF_COOKIE, "") != source_cookie:
+                        if cookies:
+                            accepted = await async_validate_renewal(current_client, cookies, source_cookie, unchanged)
+                    if accepted:
+                        hass.config_entries.async_update_entry(entry, data={
+                            **entry.data, CONF_COOKIE: cookies,
+                            "session_cookie_source": cookies,
+                            "session_cookies": current_client.export_session(),
+                            "session_bootstrap_names": list(current_client._bootstrap_names)})
+                        await hass.services.async_call("persistent_notification", "dismiss",
+                            {"notification_id": "psegli_auth_required"})
+                        await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
+                        return
+            if not unchanged():
                 return
             _LOGGER.warning("PSEG session expired; manual reauthentication required. "
-                            "Scheduled login skipped to avoid repeated MFA messages.")
+                            "No further automatic credential attempt will be made this tick.")
             await hass.services.async_call(
                 "persistent_notification", "create",
                 {"title": "PSEG authentication required",
                  "message": "Saved-session renewal could not authenticate. Use PSEG Long Island Configure "
-                            "or refresh_cookie once to sign in. No verification code "
-                            "has been requested by this scheduled update.",
+                            "or refresh_cookie once to sign in. Automatic credential recovery "
+                            "is disabled unless opted in and allowed by the addon safety breaker.",
                  "notification_id": "psegli_auth_required"},
             )
             return
         except Exception:
             _LOGGER.warning("PSEG session check failed; not starting another login")
             return
-        if entry.data.get(CONF_COOKIE, "") != source_cookie:
+        if not unchanged():
             return
         persist_session(current_client)
         await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
@@ -478,7 +507,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(async_track_time_change(
         hass, scheduled_tick, minute=[0, 30], second=0))
-    _LOGGER.info("PSEG session safety active: unattended credential login disabled")
+    _LOGGER.info("PSEG session safety active: credential recovery requires explicit opt-in")
 
     return True
 

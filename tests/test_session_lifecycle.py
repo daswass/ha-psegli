@@ -92,7 +92,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"session_cookies" in entry.data',src)
         fn=next(n for n in SETUP.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='async_scheduled_cookie_refresh')
         handler=next(n for n in ast.walk(fn) if isinstance(n,ast.ExceptHandler) and isinstance(n.type,ast.Name) and n.type.id=='InvalidAuth')
-        self.assertIn('persist_session(current_client)',ast.unparse(handler.body[0]))
+        self.assertIn('persist_session(current_client)',ast.unparse(handler))
 
     def test_per_entry_task_and_exception_protection(self):
         src=SOURCE.read_text()

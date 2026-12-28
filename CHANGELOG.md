@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.18 (unreleased; integration and automation app)
+
+- Restore a functional, explicitly opted-in primary credential recovery fallback after HTTP/saved-identity rejection, using a separate noninteractive endpoint rather than the interactive MFA login.
+- One ordinary primary credential submission at most; no factor selection, Send/Resend, code submission, CAPTCHA solving or new stealth behavior. Preserve account-scoped private identity and stable user agent.
+- Persist a secretless account-specific failure breaker before browser work. Failure, challenge, timeout, cancellation and uncertain effects remain blocked across polls/restarts; verified success rearms with 30-minute cooldown. Explicit protected-data-verified manual authentication can rearm.
+- Require fresh protected numeric ChartData before automatic session persistence/success; retain independent HA validation and serialized scoped-cookie transactions. No energy parser, statistic ID, recorder history or automatic backfill changes.
+- Opt-in defaults off. Configure saves policy without login; explicit refresh_session performs manual sign-in. Both components must be upgraded after review/merge. See [recovery contract and acceptance checks](docs/primary-recovery.md).
+- Offline-tested implementation, not a demonstrated production restoration or diagnosis of the observed ~37-minute expiry. Provider policy can still require human verification.
+
 ## 2.4.17 (unreleased; integration only)
 
 - Use the standard requests/cookiejar parser to reconcile bootstrap cookies by the response's actual domain and path, including deletion records. A Set-Cookie without Path on /Dashboard/Chart is scoped to /Dashboard, not /. Preserve same-name root seeds until a root-scoped rotation or deletion replaces them.

@@ -206,3 +206,31 @@ async def resume_saved_session(username: str) -> Optional[str]:
     except Exception:
         logger.warning("Saved-session renewal unavailable; no credential login attempted")
         return None
+
+
+async def recover_session(username: str, password: str) -> Optional[str]:
+    """Request one breaker-governed PRIMARY recovery, without fallback/retry.
+
+    The addon owns the persistent account breaker and cooldown. Never interpret
+    an uncertain response as permission to try /login or another addon host.
+    """
+    try:
+        base_url = await get_addon_base_url()
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"{base_url}/session/recover",
+                json={"username": username, "password": password},
+                timeout=LOGIN_TIMEOUT,
+                allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    return None
+                result = await response.json()
+                if not isinstance(result, dict) or result.get("success") is not True:
+                    return None
+                cookies = result.get("cookies")
+                return cookies if isinstance(cookies, str) and cookies.strip() else None
+    except Exception:
+        # Do not log response bodies, exception text, credentials or cookies.
+        logger.warning("Bounded session recovery unavailable; no retry attempted")
+        return None
