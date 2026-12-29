@@ -46,7 +46,9 @@ def sanitize(value):
         item = value.get(key)
         if type(item) is str and item in allowed:
             result[key] = item
-    for key in ("credential_post_observed", "credential_response_completed"):
+    for key in ("credential_post_observed", "credential_response_completed",
+                "protected_verified", "storage_persisted", "submission_uncertain",
+                "credential_duplicate_blocked"):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     count = value.get("credential_clicks")
@@ -59,6 +61,9 @@ def sanitize(value):
             result["server_time_utc"] = timestamp
         except ValueError:
             pass
+    operation = value.get("operation_id")
+    if type(operation) is str and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", operation):
+        result["operation_id"] = operation
     correlation = value.get("correlation_id")
     if type(correlation) is str and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", correlation):
         result["correlation_id"] = correlation

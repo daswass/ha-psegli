@@ -140,7 +140,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """Import chronological, committed windows through the present."""
         if not hass.is_running:
             _LOGGER.info("Deferring PSEG statistics until Home Assistant is running")
-            return
+            return False
         days_back = call.data.get("days_back", 0)
         exports_only = call.data.get("exports_only", False)
         if isinstance(days_back, bool) or not isinstance(days_back, int) or not 0 <= days_back <= 365:
@@ -171,6 +171,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             finally:
                 persist_session(current_client)
             _LOGGER.info("PSEG statistics committed (days_back=%d): %s", days_back, counts)
+            return bool(counts)
 
     # Register the manual service
     hass.services.async_register(
@@ -387,11 +388,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         current_client.update_cookie(cookies)
         try:
             await current_client.test_connection()
+            receipt = getattr(cookies, "receipt", {})
+            if receipt.get("operation_id"):
+                # New transaction candidates must work through HA's own hourly
+                # chart context, not only the browser's protected GET. Parsing
+                # failure is a data failure, never permission for another login.
+                try:
+                    candidate_data = await current_client.get_usage_data()
+                except Exception:
+                    # The legacy client can label malformed chart JSON as
+                    # InvalidAuth. A chart-stage failure after dashboard success
+                    # is not sufficient evidence to submit more credentials.
+                    raise HomeAssistantError("PSEG hourly candidate validation failed; no login retry") from None
+                if not directional_points(candidate_data.get("chart_data", {})):
+                    raise ValueError("Candidate has no supported hourly energy")
             accepted = (entry.data.get(CONF_COOKIE, "") == source_cookie
                         and (unchanged is None or unchanged()))
+            if accepted and receipt.get("operation_id"):
+                _LOGGER.info("PSEG transaction milestone operation=%s phase=ha_accepted", receipt["operation_id"])
             return accepted
-        except Exception:
+        except InvalidAuth:
             return False
+        except Exception as exc:
+            # Do not conflate transport/parser/recorder failures with an
+            # authentication rejection or fall through to a credential attempt.
+            raise HomeAssistantError("PSEG candidate validation failed outside authentication; no login retry") from None
         finally:
             if not accepted:
                 # test_connection drains cancelled executor work first. Restore
@@ -463,7 +484,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                             "session_bootstrap_names": list(current_client._bootstrap_names)})
                         await hass.services.async_call("persistent_notification", "dismiss",
                             {"notification_id": "psegli_auth_required"})
-                        await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
+                        committed = await async_update_statistics_manual(type("Call", (), {"data": {"days_back": 0}})())
+                        receipt = getattr(cookies, "receipt", {})
+                        if committed and receipt.get("operation_id"):
+                            _LOGGER.info("PSEG transaction milestone operation=%s phase=import_committed", receipt["operation_id"])
                         return
             if not unchanged():
                 return

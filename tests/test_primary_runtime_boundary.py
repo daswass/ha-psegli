@@ -43,7 +43,7 @@ class RuntimeBoundary(unittest.IsolatedAsyncioTestCase):
         page=BootstrapPage(mode)
         chart={'Data':{'series':[{'name':'Meter - Off-Peak','type':'column','data':[{'x':1794614400000,'y':1}]}]}}
         response=types.SimpleNamespace(status=200,url='https://mysmartenergy.psegliny.com/Dashboard/ChartData',json=AsyncMock(return_value=chart))
-        context=types.SimpleNamespace(new_page=AsyncMock(return_value=page),cookies=AsyncMock(return_value=[{'name':'MM_SID','value':'fixture-cookie'}]),request=types.SimpleNamespace(get=AsyncMock(return_value=response)),storage_state=AsyncMock(return_value={'cookies':[],'origins':[]}))
+        context=types.SimpleNamespace(new_page=AsyncMock(return_value=page),cookies=AsyncMock(return_value=[{'name':'MM_SID','value':'fixture-cookie'}]),request=types.SimpleNamespace(get=AsyncMock(return_value=response)),storage_state=AsyncMock(return_value={'cookies':[{'name':'MM_SID','value':'fixture-cookie'}],'origins':[]}))
         wire=types.SimpleNamespace(new_context=AsyncMock(return_value=context),close=AsyncMock())
         pw=types.SimpleNamespace(chromium=types.SimpleNamespace(launch=AsyncMock(return_value=wire)),stop=AsyncMock())
         with patch.object(real,'async_playwright',return_value=types.SimpleNamespace(start=AsyncMock(return_value=pw))):
