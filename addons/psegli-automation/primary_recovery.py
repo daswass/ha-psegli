@@ -37,6 +37,29 @@ async def human_action(page):
     return await visible(page, 'input[autocomplete="one-time-code"], input[name="credentials.passcode"], input[name="passcode"], [data-se="authenticator-verification"], [data-se="authenticator-enroll-list"], iframe[title*="challenge" i], iframe[src*="/bframe"], [role="alert"], .o-form-error-container')
 
 
+def precredential_error_category(exc):
+    """Private driver-text classification; export only a finite category.
+
+    Never return/log exception names, text, URLs or DOM. Unrecognized driver
+    versions/errors stay unknown inspection failures, not authentication facts.
+    """
+    if isinstance(exc, asyncio.TimeoutError):
+        return "timeout"
+    if type(exc).__module__.startswith("playwright."):
+        if type(exc).__name__ == "TimeoutError":
+            return "timeout"
+        message = str(exc).lower()
+        if "target page, context or browser has been closed" in message:
+            return "page_closed"
+        if "strict mode violation" in message:
+            return "locator_ambiguity"
+        if any(marker in message for marker in (
+                "execution context was destroyed", "net::err_aborted",
+                "navigation interrupted", "interrupted by another navigation")):
+            return "navigation"
+    return "inspection_exception"
+
+
 async def primary_attempt(browser, timeout=40):
     """At most one normal LOG IN click; no factor UI is ever interacted with."""
     page = browser.page
@@ -46,6 +69,7 @@ async def primary_attempt(browser, timeout=40):
     browser.recovery_diagnostics = diagnostics
     response_complete = asyncio.Event()
     credential_request = None
+    precredential_step = "initial_goto"
 
     def request_seen(request):
         nonlocal credential_request
@@ -91,18 +115,22 @@ async def primary_attempt(browser, timeout=40):
         await page.goto(browser.login_page_url, wait_until="domcontentloaded", timeout=20000)
         deadline = asyncio.get_running_loop().time() + timeout
         while asyncio.get_running_loop().time() < deadline:
+            precredential_step = "account_location_inspection"
             if browser.is_account_dashboard(page.url):
                 if submitted and not response_complete.is_set():
                     await asyncio.sleep(0.2)
                     continue
                 diagnostics["stage"] = "energy_redirect"
+                precredential_step = None
                 await page.goto(browser.mysmartenergy_redirect, wait_until="domcontentloaded", timeout=20000)
                 verified = await browser.wait_for_verified_dashboard(timeout=15)
                 diagnostics["stage"] = "verified" if verified else "protected_data_unavailable"
                 return verified
+            precredential_step = "human_action_inspection"
             if await human_action(page):
                 diagnostics["stage"] = "human_action_required"
                 return False
+            precredential_step = "account_location_inspection"
             if not submitted and account_bootstrap_page(page.url):
                 # domcontentloaded need not include the page's JavaScript SSO
                 # redirect. Observe only this exact known document, within the
@@ -114,17 +142,21 @@ async def primary_attempt(browser, timeout=40):
                 diagnostics["stage"] = "unexpected_location"
                 return False
             if not submitted:
+                precredential_step = "credential_form_inspection"
                 username = page.locator('input[name="username"]:visible, input[type="email"]:visible').first
                 password = page.locator('input[name="password"]:visible, input[type="password"]:visible').first
                 button = page.get_by_role("button", name="LOG IN", exact=True)
                 if await username.count() and await password.count() and await button.count() == 1:
+                    precredential_step = "credential_fill"
                     await username.fill(browser.email)
                     await password.fill(browser.password)
                     # Provider-supported remember-device options are not guessed.
                     # Existing trusted cookies/local storage are loaded unchanged.
+                    precredential_step = "human_action_inspection"
                     if await human_action(page):
                         diagnostics["stage"] = "human_action_required"
                         return False
+                    precredential_step = "account_location_inspection"
                     if not identity_page(page.url):
                         diagnostics["stage"] = "unexpected_location"
                         return False
@@ -135,6 +167,14 @@ async def primary_attempt(browser, timeout=40):
             await asyncio.sleep(0.2)
         diagnostics["stage"] = "authentication_incomplete" if submitted else "login_readiness_timeout"
         return False
+    except Exception as exc:
+        # Evidence only. No retry, settling, continuation, credential action or
+        # gate change after an uncertain DOM/navigation operation. Cancellation
+        # is a BaseException and retains the existing propagation/cleanup path.
+        if not submitted and precredential_step is not None:
+            diagnostics["precredential_step"] = precredential_step
+            diagnostics["precredential_error"] = precredential_error_category(exc)
+        raise
     finally:
         page.remove_listener("request", request_seen)
         page.remove_listener("response", response_seen)

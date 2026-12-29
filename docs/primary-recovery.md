@@ -1,5 +1,9 @@
 # Bounded primary-account recovery (2.4.18)
 
+The later [precredential investigation](precredential-navigation.md) adds only
+finite failure evidence; it does not reproduce/repair the historical live
+failure, retry credentials or rearm a blocked gate.
+
 For the offline diagnostic-only correction to missing/discarded recovery and
 manual rearm evidence, see [recovery evidence](recovery-evidence.md). It is not
 a restoration claim, deployment, or authorization for another login attempt.

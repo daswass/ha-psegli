@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.23 integration / 2.4.22 automation app (candidate, diagnostic only)
+
+- Distinguish fixed precredential browser substages and timeout/navigation/page-closed/locator-ambiguity/inspection error categories without retaining or exporting raw exceptions. Authentication, stop boundaries, request counts and persistent gate behavior are unchanged; no retry or rearm is added.
+- Update identical evidence contracts in both separately packaged components. The integration therefore advances beyond already-merged 2.4.22 (#39); this is not an app-only release. Preserve #39 flat-rate support and all TOU statistic IDs/data.
+- Localhost cached-Chromium fixtures and actual primary-flow/ASGI/HA-helper regressions are diagnostic evidence, not a reproduction or repair of the historical live failure. See [precredential investigation](docs/precredential-navigation.md). No deployment, live authentication or restoration claim.
+
 ## 2.4.22 (integration only)
 
 - Recognize the narrow flat-rate (180) signed grid column-pair format before indexing by display name, preserving both channels instead of overwriting one. Require exact meter/empty-g-marker identity, explicit kWh, aligned hourly coverage and unambiguous signs.
