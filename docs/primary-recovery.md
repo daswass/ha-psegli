@@ -1,5 +1,9 @@
 # Bounded primary-account recovery (2.4.18)
 
+For the offline diagnostic-only correction to missing/discarded recovery and
+manual rearm evidence, see [recovery evidence](recovery-evidence.md). It is not
+a restoration claim, deployment, or authorization for another login attempt.
+
 ## Confirmed history, not an expiry diagnosis
 
 9599072 called credential login when scheduled session validation failed. #22

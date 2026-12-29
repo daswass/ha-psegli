@@ -8,8 +8,24 @@ from typing import Optional
 import aiohttp
 
 from .const import DEFAULT_ADDON_URL
+from .recovery_evidence import sanitize
 
 logger = logging.getLogger(__name__)
+
+
+def _log_evidence(result, event, fallback="diagnostics_unavailable"):
+    """Retain fixed evidence in HA logs without logging any response/error text.
+
+    Legacy/untrusted responses have no server timestamp or correlation; do not
+    invent those locally. Return contracts and authentication decisions are unchanged.
+    """
+    safe = sanitize(result.get("diagnostics") if type(result) is dict else None)
+    safe["event"] = event
+    safe.setdefault("reason", fallback)
+    safe.setdefault("stage", "unknown")
+    safe.setdefault("outcome", "unknown")
+    log = logger.info if safe["outcome"] == "verified" else logger.warning
+    log("PSEG recovery evidence %s", safe)
 
 # Sentinel for MFA required - caller should use complete_mfa_login(code)
 MFA_REQUIRED = "MFA_REQUIRED"
@@ -153,6 +169,7 @@ async def get_fresh_cookies(
 
                 result = await resp.json()
                 logger.debug("Addon response received")
+                _log_evidence(result, "manual_rearm")
                 if result.get("success") and result.get("cookies"):
                     logger.debug("Successfully obtained cookies from addon")
                     return result["cookies"]
@@ -161,10 +178,10 @@ async def get_fresh_cookies(
                         "PSEG MFA required - use complete_mfa_login(code) with code from email or SMS"
                     )
                     return MFA_REQUIRED
-                logger.error("Addon login failed: %s", result.get("error", "Unknown error"))
+                logger.error("Addon login failed; response details suppressed")
                 return None
-    except Exception as exc:
-        logger.error("Failed to get cookies from addon at %s: %s", base_url, exc)
+    except Exception:
+        _log_evidence(None, "manual_rearm", "transport_error")
         return None
 
 
@@ -181,13 +198,14 @@ async def complete_mfa_login(code: str) -> Optional[str]:
             ) as resp:
                 if resp.status == 200:
                     result = await resp.json()
+                    _log_evidence(result, "manual_rearm")
                     if result.get("success") and result.get("cookies"):
                         logger.debug("MFA successful, cookies obtained")
                         return result["cookies"]
-                logger.error("MFA failed: %s", await resp.text())
+                logger.error("MFA failed; response details suppressed")
                 return None
-    except Exception as exc:
-        logger.error("Failed to complete MFA at %s: %s", base_url, exc)
+    except Exception:
+        _log_evidence(None, "manual_rearm", "transport_error")
         return None
 
 
@@ -200,11 +218,16 @@ async def resume_saved_session(username: str) -> Optional[str]:
                                     json={"username": username},
                                     timeout=aiohttp.ClientTimeout(total=90)) as response:
                 if response.status != 200:
+                    _log_evidence(None, "resume", "http_error")
                     return None
                 result = await response.json()
+                _log_evidence(result, "resume")
                 return result.get("cookies") if result.get("success") else None
+    except TimeoutError:
+        _log_evidence(None, "resume", "timeout")
+        return None
     except Exception:
-        logger.warning("Saved-session renewal unavailable; no credential login attempted")
+        _log_evidence(None, "resume", "transport_error")
         return None
 
 
@@ -224,13 +247,18 @@ async def recover_session(username: str, password: str) -> Optional[str]:
                 allow_redirects=False,
             ) as response:
                 if response.status != 200:
+                    _log_evidence(None, "recover", "http_error")
                     return None
                 result = await response.json()
+                _log_evidence(result, "recover")
                 if not isinstance(result, dict) or result.get("success") is not True:
                     return None
                 cookies = result.get("cookies")
                 return cookies if isinstance(cookies, str) and cookies.strip() else None
+    except TimeoutError:
+        _log_evidence(None, "recover", "timeout")
+        return None
     except Exception:
         # Do not log response bodies, exception text, credentials or cookies.
-        logger.warning("Bounded session recovery unavailable; no retry attempted")
+        _log_evidence(None, "recover", "transport_error")
         return None

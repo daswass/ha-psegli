@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 import requests
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'addons/psegli-automation'))
 pkg=types.ModuleType('retention_client');pkg.__path__=[str(ROOT/'custom_components/psegli')];sys.modules[pkg.__name__]=pkg
 err=types.ModuleType('retention_client.exceptions');err.InvalidAuth=type('InvalidAuth',(Exception,),{});sys.modules[err.__name__]=err
 from retention_client.psegli import PSEGLIClient

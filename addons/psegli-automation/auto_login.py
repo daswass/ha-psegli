@@ -550,13 +550,27 @@ class PSEGAutoLogin:
     
     async def rearm_after_manual(self):
         """Explicit success only; check fresh protected data before rearming."""
+        from recovery_evidence import evidence
+        reason, stage, outcome = "operation_error", "protected_data", "unknown"
         try:
             from direct_verify import DirectVerifier
             from recovery import RecoveryGate
-            if await DirectVerifier().protected(self.context):
+            verifier = DirectVerifier()
+            if await verifier.protected(self.context):
+                stage = "gate_write"
+                reason = "gate_write_failed"
                 RecoveryGate(self.email).verified()
+                reason, outcome = "verified", "verified"
+            else:
+                reason = getattr(verifier, "protected_reason", "protected_unavailable")
+                outcome = "unknown" if reason == "protected_transport" else "denied"
         except Exception:
-            _LOGGER.warning("Recovery permission unchanged; verification or storage unavailable")
+            # Cancellation remains propagating; never expose exception messages.
+            pass
+        self.manual_rearm_diagnostics = evidence("manual_rearm", reason, stage, outcome)
+        log = _LOGGER.info if outcome == "verified" else _LOGGER.warning
+        log("PSEG recovery evidence %s", self.manual_rearm_diagnostics)
+        return self.manual_rearm_diagnostics
 
     async def setup_ordinary_browser(self):
         """Normal browser defaults; no stealth scripts/interception for recovery."""
