@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.20 (automation app only)
+
+- Fix manual login's cached-IdP/account-redirect race: classify only the freshly settled exact origin, and let a real account landing continue into energy-session capture.
+- Replace broad HTML MFA keywords and substring Email/phone links with visible exact-label authentication controls. Never act on account/untrusted origins; stop unknown/CAPTCHA UI and uncertain effects without credential/code retries. Preserve at most one code-send attempt and the existing pending-challenge flow.
+- Add actual-method offline DOM/wire regressions for the reported footer-contact click, genuine MFA, navigation boundaries, unknown/challenged pages, and secretless errors. App version only; integration remains 2.4.18. No deployment or further provider authentication is included. See [evidence and limits](docs/primary-recovery.md#2420-manual-mfa-origin-correction).
+
 ## 2.4.18 (unreleased; integration and automation app)
 
 - Restore a functional, explicitly opted-in primary credential recovery fallback after HTTP/saved-identity rejection, using a separate noninteractive endpoint rather than the interactive MFA login.

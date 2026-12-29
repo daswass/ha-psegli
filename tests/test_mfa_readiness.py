@@ -77,7 +77,11 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
             frame = types.SimpleNamespace(wait_for_selector=AsyncMock(return_value=inp), query_selector=AsyncMock(return_value=btn))
             c.page.main_frame = frame
             c.page.frames = [frame]
-            c.page.wait_for_url = AsyncMock()
+            c.page.url = c.id_domain
+            c.page.query_selector = AsyncMock(return_value=None)
+            async def redirected(*args, **kwargs):
+                c.page.url = c.dashboard_url if c.page.url == c.id_domain else c.final_dashboard
+            c.page.wait_for_url = AsyncMock(side_effect=redirected)
             async def load(state, **kwargs):
                 self.assertNotEqual(state, "networkidle")
             c.page.wait_for_load_state = AsyncMock(side_effect=load)
@@ -94,7 +98,7 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
         inp = types.SimpleNamespace(get_attribute=AsyncMock(return_value="6"), click=AsyncMock(), fill=AsyncMock())
         btn = types.SimpleNamespace(is_visible=AsyncMock(return_value=True), click=AsyncMock())
         frame = types.SimpleNamespace(wait_for_selector=AsyncMock(return_value=inp), query_selector=AsyncMock(return_value=btn))
-        c.page = types.SimpleNamespace(main_frame=frame, frames=[frame], wait_for_url=AsyncMock(side_effect=TimeoutError()), url="https://id.myaccount.psegliny.com/oauth2")
+        c.page = types.SimpleNamespace(main_frame=frame, frames=[frame], query_selector=AsyncMock(return_value=None), wait_for_url=AsyncMock(side_effect=TimeoutError()), url="https://id.myaccount.psegliny.com/oauth2")
         c.capture_verified_session = AsyncMock()
         with patch.object(browser.asyncio, "sleep", new=AsyncMock()):
             self.assertIsNone(await c.continue_after_mfa("000000"))
@@ -112,7 +116,14 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
             c.page.wait_for_selector = AsyncMock(return_value=element)
             c.page.query_selector = AsyncMock(return_value=element)
             c.page.wait_for_url = AsyncMock()
-            c.page.content = AsyncMock(return_value="dashboard")
+            async def account_content():
+                c.page.url = c.dashboard_url
+                return "dashboard"
+            c.page.content = AsyncMock(side_effect=account_content)
+            async def energy_goto(url, **kwargs):
+                if url == c.mysmartenergy_redirect:
+                    c.page.url = c.final_dashboard
+            c.page.goto.side_effect = energy_goto
             c.page.mouse = types.SimpleNamespace(wheel=AsyncMock())
             async def load(state, **kwargs):
                 self.assertNotEqual(state, "networkidle")
@@ -147,11 +158,18 @@ class Endpoint(unittest.IsolatedAsyncioTestCase):
                 frame = types.SimpleNamespace(wait_for_selector=AsyncMock(return_value=inp), query_selector=AsyncMock(return_value=btn))
                 c.page.main_frame = frame
                 c.page.frames = [frame]
+                c.page.url = c.id_domain
+                c.page.query_selector = AsyncMock(return_value=None)
                 c.page.wait_for_load_state = AsyncMock()
                 c.page.goto = AsyncMock()
                 c.page.mouse = types.SimpleNamespace(wheel=AsyncMock())
                 waits = [TimeoutError()] if scenario == "rejected" else [None, TimeoutError()] if scenario == "energy_navigation" else [None, None]
-                c.page.wait_for_url = AsyncMock(side_effect=waits)
+                async def redirected(*args, **kwargs):
+                    outcome = waits.pop(0)
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+                    c.page.url = c.dashboard_url if c.page.url in (c.id_domain, "https://id.myaccount.psegliny.com/oauth2") else c.final_dashboard
+                c.page.wait_for_url = AsyncMock(side_effect=redirected)
                 if scenario == "missing_token": token.count.return_value = 0
                 if scenario == "missing_cookie": c.context.cookies.return_value = []
                 if scenario == "rejected": c.page.url = "https://id.myaccount.psegliny.com/oauth2"

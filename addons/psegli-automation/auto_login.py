@@ -50,6 +50,9 @@ class PSEGAutoLogin:
         self.target_cookies = []
         self.failure_stage = "initialization"
         self.mfa_failure = None
+        self._mfa_send_attempted = False
+        self._mfa_factor_attempted = False
+        self._mfa_otp_attempted = False
         self.fresh = False
         self.unattended = False
         self.resume_diagnostics = {}
@@ -273,6 +276,142 @@ class PSEGAutoLogin:
                     raise
                 await asyncio.sleep(0.5)
 
+    @staticmethod
+    def is_identity_origin(url):
+        """Only the HTTPS identity origin may receive factor/OTP actions."""
+        try:
+            target = urlparse(str(url))
+            return (target.scheme == "https"
+                    and target.hostname == "id.myaccount.psegliny.com"
+                    and target.port in (None, 443) and target.username is None)
+        except ValueError:
+            return False
+
+    def require_identity_origin(self):
+        if not self.is_identity_origin(self.page.url):
+            raise RuntimeError("Identity document changed; authentication stopped")
+
+    @staticmethod
+    def auth_labels(labels):
+        # Exact labels inside authentication forms; never substring contact links.
+        return [selector for label in labels for selector in (
+            f':is(#okta-sign-in, form) :is(button, a, [role="button"]):text-is("{label}")',
+            f':is(#okta-sign-in, form) input[type="submit"][value="{label}"]',
+            f':is(#okta-sign-in, form) input[type="button"][value="{label}"]')]
+
+    async def auth_control(self, selectors, frame=None):
+        """Every awaited DOM read can cross a navigation boundary."""
+        scope = frame or self.page
+        for selector in selectors:
+            self.require_identity_origin()
+            element = await scope.query_selector(selector)
+            self.require_identity_origin()
+            if element:
+                visible = await element.is_visible()
+                self.require_identity_origin()
+                if visible:
+                    return element
+        return None
+
+    async def reject_auth_challenge(self):
+        if await self.auth_control([
+            'iframe[src*="recaptcha"]', 'iframe[src*="hcaptcha"]',
+            '[data-sitekey]', 'input[name="captcha"]',
+            ':text-is("Verify you are human")', ':text-is("Access Denied")',
+            ':text-is("Account locked")',
+        ]):
+            raise RuntimeError("Unsupported authentication challenge")
+
+    async def click_auth_control(self, element, allow_account_landing=False):
+        await self.reject_auth_challenge()
+        self.require_identity_origin()
+        if not await element.is_visible():
+            raise RuntimeError("Authentication control is not visible")
+        self.require_identity_origin()
+        await element.click()
+        if not (allow_account_landing and self.is_account_dashboard(self.page.url)):
+            self.require_identity_origin()
+
+    MFA_INPUTS = [
+        'input[name="answer"]', 'input[name="verificationCode"]',
+        'input[autocomplete="one-time-code"]',
+        'input[name="credentials.passcode"]', 'input[name="passcode"]',
+    ]
+
+    async def prepare_manual_mfa(self):
+        """Recognized visible auth controls only, with at most one send attempt."""
+        await self.reject_auth_challenge()
+        if self.mfa_method not in {"email", "sms"}:
+            return False
+        factor_labels = {"email": ["Email"],
+                         "sms": ["SMS", "Text", "Text message"]}
+        send_labels = {
+            "email": ["Receive a code via email", "Email me a code", "Send me an email", "Send code via email"],
+            "sms": ["Receive a code via SMS", "Send code via SMS", "Text me a code"],
+        }
+        factors = self.auth_labels(factor_labels[self.mfa_method])
+        sends = self.auth_labels(send_labels[self.mfa_method] + ["Send Code", "Send code"])
+        # A code field means delivery may already have happened: never resend.
+        if await self.auth_control(self.MFA_INPUTS):
+            return True
+        factor = await self.auth_control(factors)
+        send = await self.auth_control(sends)
+        if not factor and not send:
+            # Only a recognized authentication method chooser can expand options.
+            chooser = await self.auth_control(self.auth_labels([
+                "Use a different method", "Try another way", "Choose a different method"]))
+            if not chooser:
+                return False
+            await self.click_auth_control(chooser)
+            await asyncio.sleep(2.0)
+            self.require_identity_origin()
+            await self.reject_auth_challenge()
+            factor = await self.auth_control(factors)
+            send = await self.auth_control(sends)
+        if factor:
+            if self._mfa_factor_attempted:
+                return False
+            self._mfa_factor_attempted = True
+            await self.click_auth_control(factor)
+            await asyncio.sleep(2.0)
+            self.require_identity_origin()
+            await self.reject_auth_challenge()
+            if await self.auth_control(self.MFA_INPUTS):
+                return True
+            send = await self.auth_control(sends)
+        if not send or self._mfa_send_attempted:
+            return False
+        # Record before clicking: an uncertain result must never cause a resend.
+        self._mfa_send_attempted = True
+        await self.click_auth_control(send)
+        await asyncio.sleep(3.0)
+        self.require_identity_origin()
+        await self.reject_auth_challenge()
+        return bool(await self.auth_control(self.MFA_INPUTS))
+
+    async def submit_manual_mfa_code(self, code):
+        self.require_identity_origin()
+        await self.reject_auth_challenge()
+        if self._mfa_otp_attempted:
+            return False
+        # Unknown/cross-origin frames and generic text/tel fields are not OTP UI.
+        frame = self.page.main_frame
+        field = await frame.wait_for_selector(
+            ", ".join(self.MFA_INPUTS), state="visible", timeout=10000)
+        self.require_identity_origin()
+        if not field:
+            return False
+        await self.reject_auth_challenge()
+        self.require_identity_origin()
+        self._mfa_otp_attempted = True
+        await field.fill(code)
+        self.require_identity_origin()
+        verify = await self.auth_control(self.auth_labels(["Verify", "Submit", "Next"]), frame=frame)
+        if not verify:
+            return False
+        await self.click_auth_control(verify, allow_account_landing=True)
+        return True
+
     def log_safe_failure(self, exc):
         # Fixed stage + exception class only. No URL, page, credentials or
         # provider exception text is emitted even at debug level.
@@ -471,9 +610,8 @@ class PSEGAutoLogin:
         _LOGGER.error("❌ PSEG now requires multi-factor authentication (MFA).")
         _LOGGER.error("   After entering your password, you receive a verification code via email or SMS.")
         _LOGGER.error("   This addon cannot complete MFA automatically.")
-        _LOGGER.error("   Workaround: Use the 'mfa_code' parameter when calling the addon API")
-        _LOGGER.error("   (check your email for the code, then retry with the code).")
-        _LOGGER.error("   Or log in manually in a browser and export cookies for the integration.")
+        _LOGGER.error("   Complete only the existing pending challenge with its real provider code.")
+        _LOGGER.error("   Do not restart sign-in or use a fabricated code to force progress.")
         _LOGGER.error("Verification must be completed explicitly")
     
     def parse_cookies(self, cookie_header: str):
@@ -590,153 +728,21 @@ class PSEGAutoLogin:
             await asyncio.sleep(3.0)
             
             self.failure_stage = "post_submit_document"
-            current_url = self.page.url
-            
-            # Check if we hit an MFA/verification challenge (PSEG added MFA in late 2024/early 2025)
-            if "id.myaccount.psegliny.com" in current_url and "dashboards" not in current_url:
-                page_content = await self.settled_page_content()
-                mfa_indicators = [
-                    "verification code", "enter the code", "one-time",
-                    "multi-factor", "multi factor", "mfa", "2fa", "two-factor",
-                    "authenticate", "verify your identity", "security code",
-                    "we sent a code", "sent to your", "check your email"
-                ]
-                is_mfa_page = any(indicator in page_content.lower() for indicator in mfa_indicators)
-                
-                if is_mfa_page:
-                    self.failure_stage = "mfa_factor_selection"
-                    _LOGGER.info("🔐 MFA/verification challenge detected")
-                    
-                    # Select the requested delivery factor before sending a code.
-                    # The provider often defaults to email, so skipping this for one
-                    # method makes delivery depend on whichever factor Okta last used.
-                    if self.mfa_method in {"sms", "email"}:
-                        # "Use a different method" may reveal the requested factor.
-                        diff_method = None
-                        for diff_sel in ['a:has-text("Use a different method")', 'a:has-text("Try another way")', 'a:has-text("Choose a different")']:
-                            diff_method = await self.page.query_selector(diff_sel)
-                            if diff_method:
-                                break
-                        if diff_method:
-                            _LOGGER.info("🔐 Expanding MFA delivery options...")
-                            await diff_method.click()
-                            await asyncio.sleep(2.0)
-                        
-                        delivery_selectors = {
-                            "sms": [
-                                'a:has-text("SMS")', 'a:has-text("Text")',
-                                'button:has-text("SMS")', 'button:has-text("Text")',
-                                'a:has-text("Send code via SMS")', 'a:has-text("Text me")',
-                                'a:has-text("phone")', 'button:has-text("phone")',
-                                '[data-se="sms"]', '[data-se="phone"]',
-                            ],
-                            "email": [
-                                'a:has-text("Email")', 'button:has-text("Email")',
-                                'a:has-text("Email me")', 'button:has-text("Email me")',
-                                'a:has-text("Send code via email")',
-                                'button:has-text("Send code via email")',
-                                '[data-se="email"]', '[data-se="email-authenticator"]',
-                            ],
-                        }
-                        method_clicked = False
-                        for sel in delivery_selectors[self.mfa_method]:
-                            el = await self.page.query_selector(sel)
-                            if el:
-                                label = (await el.text_content() or "").strip()
-                                _LOGGER.info("📨 Selecting %s MFA delivery via %r", self.mfa_method, label[:120])
-                                await el.click()
-                                await asyncio.sleep(2.0)
-                                method_clicked = True
-                                break
-                        if not method_clicked:
-                            _LOGGER.warning("⚠️ %s MFA option not found; provider UI may have changed", self.mfa_method)
-                    
-                    # Click "Send code" / "Receive code" - required to trigger the verification code
-                    send_selectors = (
-                        [
-                            'button:has-text("Receive a code via email")',
-                            'input[value="Receive a code via email"]',
-                            'a:has-text("Receive a code via email")',
-                            'button:has-text("Email me a code")',
-                            'input[value="Email me a code"]',
-                            'button:has-text("Send me an email")',
-                            'input[value="Send me an email"]',
-                        ] if self.mfa_method == "email" else [
-                            'button:has-text("Receive a code via SMS")',
-                            'input[value="Receive a code via SMS"]',
-                            'a:has-text("Receive a code via SMS")',
-                            'button:has-text("Send code via SMS")',
-                            'button:has-text("Text me a code")',
-                            'input[value="Text me a code"]',
-                        ]
-                    ) + [
-                        'button:has-text("Send Code")',
-                        'input[value="Send Code"]',
-                        'input[value="Send code"]',
-                        'button:has-text("Send code")',
-                        'a:has-text("Send Code")',
-                    ]
-                    # Wait for the send/receive button to appear (page may load after SMS option click)
-                    send_code_btn = None
-                    for _ in range(3):  # Retry a few times as page may still be loading
-                        for sel in send_selectors:
-                            send_code_btn = await self.page.query_selector(sel)
-                            if send_code_btn:
-                                break
-                        if send_code_btn:
-                            break
-                        await asyncio.sleep(1.5)
-                    if send_code_btn:
-                        _LOGGER.info("📤 Clicking to trigger verification code...")
-                        await send_code_btn.click()
-                        await asyncio.sleep(3.0)
-                    else:
-                        # Preserve enough rendered UI state in the add-on log to
-                        # diagnose provider wording changes without exposing page HTML.
-                        labels = await self.page.locator("button, a, input[type=submit], input[type=button]").evaluate_all(
-                            "els => els.map(el => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim()).filter(Boolean).slice(0, 30)"
-                        )
-                        _LOGGER.warning("⚠️ No %s code-send control found; visible controls: %s", self.mfa_method, labels)
-                    
-                    if self.mfa_code:
-                        # Try to enter the MFA code
-                        _LOGGER.info("📝 Entering MFA code...")
-                        try:
-                            # Okta typically uses input[name="answer"] or similar for verification codes
-                            mfa_input = await self.page.query_selector(
-                                'input[name="answer"], input[name="verificationCode"], '
-                                'input[type="text"][autocomplete="one-time-code"], '
-                                'input[id*="verification"], input[id*="answer"]'
-                            )
-                            if mfa_input:
-                                await mfa_input.click()
-                                await mfa_input.fill(self.mfa_code)
-                                
-                                # Find and click Verify/Submit button
-                                verify_btn = await self.page.query_selector(
-                                    'input[type="submit"], button[type="submit"], '
-                                    'button:has-text("Verify"), button:has-text("Submit"), '
-                                    'input[value="Verify"], input[value="Submit"]'
-                                )
-                                if verify_btn:
-                                    await verify_btn.click()
-                                    _LOGGER.info("✅ MFA code submitted, waiting for dashboard...")
-                                    await asyncio.sleep(2.0)
-                                else:
-                                    _LOGGER.warning("⚠️ Verify button not found, trying Enter key")
-                                    await self.page.keyboard.press("Enter")
-                            else:
-                                _LOGGER.error("❌ MFA input field not found on page")
-                                self._log_mfa_error(current_url)
-                                return False
-                        except Exception as mfa_err:
-                            _LOGGER.error("MFA code entry failed")
-                            self._log_mfa_error(current_url)
-                            return False
-                    else:
-                        # MFA required but no code provided - signal caller to use two-phase flow
-                        return "MFA_REQUIRED"
-            
+            # The content read may follow a redirect. Never classify the cached URL.
+            await self.settled_page_content()
+            if self.is_identity_origin(self.page.url):
+                self.failure_stage = "mfa_factor_selection"
+                if not await self.prepare_manual_mfa():
+                    return False
+                if self.mfa_code:
+                    if not await self.submit_manual_mfa_code(self.mfa_code):
+                        return False
+                else:
+                    return "MFA_REQUIRED"
+            elif not self.is_account_dashboard(self.page.url):
+                # Unknown destinations are not an invitation to retry credentials.
+                return False
+
             # Wait for dashboard to load
             self.failure_stage = "dashboard_navigation"
             _LOGGER.info("🔄 Waiting for dashboard to load...")
@@ -872,95 +878,9 @@ class PSEGAutoLogin:
         try:
             self.mfa_failure = "mfa_submission"
             self.failure_stage = "mfa_submission"
-            _LOGGER.info("📝 Entering MFA code...")
-            # Wait for code input - check main frame and iframes (Okta may use iframe)
-            mfa_input_selectors = [
-                'input[name="answer"]',
-                'input[name="verificationCode"]',
-                'input[type="text"][autocomplete="one-time-code"]',
-                'input[type="tel"][inputmode="numeric"]',
-                'input[type="tel"]',
-                'input[id*="verification"]',
-                'input[id*="answer"]',
-                'input[data-se="answer"]',
-                'input[type="text"]',  # Fallback: any text input
-            ]
-            mfa_input = None
-            mfa_frame = self.page.main_frame  # Frame containing the MFA form
-            frames_to_check = [self.page.main_frame]
-            try:
-                frames_to_check.extend([f for f in self.page.frames if f != self.page.main_frame])
-            except Exception:
-                pass
-            for frame in frames_to_check:
-                for sel in mfa_input_selectors:
-                    try:
-                        mfa_input = await frame.wait_for_selector(sel, state="visible", timeout=2000)
-                        if mfa_input:
-                            # Skip if it looks like a long text field (not OTP)
-                            try:
-                                maxlen = await mfa_input.get_attribute("maxlength")
-                                if maxlen and int(maxlen) > 20:
-                                    mfa_input = None
-                                    continue
-                            except (TypeError, ValueError):
-                                pass
-                            mfa_frame = frame
-                            _LOGGER.info("Found MFA input with selector: %s", sel)
-                            break
-                    except Exception:
-                        mfa_input = None
-                        continue
-                if mfa_input:
-                    break
-            
-            # Fallback: try get_by_placeholder (Okta often uses "Enter code" or similar)
-            if not mfa_input:
-                for placeholder in ["Enter code", "Verification code", "Code", "Enter the code"]:
-                    try:
-                        loc = self.page.get_by_placeholder(placeholder).first
-                        await loc.wait_for(state="visible", timeout=2000)
-                        mfa_input = await loc.element_handle()
-                        if mfa_input:
-                            _LOGGER.info("Found MFA input via placeholder: %s", placeholder)
-                            break
-                    except Exception:
-                        mfa_input = None
-                        continue
-            
-            if not mfa_input:
-                _LOGGER.error("MFA input field not found; provider UI may have changed")
+            if not await self.submit_manual_mfa_code(mfa_code):
                 return None
-            
-            await mfa_input.click()
-            await mfa_input.fill(mfa_code)
-            
-            # Find and click Verify/Submit - Okta uses various button patterns
-            verify_selectors = [
-                'input[type="submit"]',
-                'button[type="submit"]',
-                'button:has-text("Verify")',
-                'button:has-text("Submit")',
-                'input[value="Verify"]',
-                'input[value="Submit"]',
-                'button:has-text("Next")',
-                'a:has-text("Verify")',
-                'input[data-se="verify"]',
-            ]
-            verify_btn = None
-            for sel in verify_selectors:
-                try:
-                    verify_btn = await mfa_frame.query_selector(sel)
-                    if verify_btn and await verify_btn.is_visible():
-                        break
-                except Exception:
-                    continue
-            if verify_btn:
-                await verify_btn.click()
-            else:
-                _LOGGER.info("Verify button not found, pressing Enter")
-                await mfa_input.press("Enter")
-            
+
             await asyncio.sleep(2.0)  # Let form submit
             self.mfa_failure = "mfa_not_completed"
             self.failure_stage = "mfa_dashboard_navigation"

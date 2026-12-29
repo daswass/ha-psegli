@@ -74,6 +74,48 @@ diagnostics, so the reproduced defect is not proof of that attempt's cause.
 Existing manual-required breaker state is intentionally preserved by updates;
 this change does not authorize or automatically rearm another login attempt.
 
+## 2.4.20 manual MFA origin correction
+
+Reported live evidence from the single authorized manual primary sign-in on
+2026-12-28, 19:45:25–19:46:03 EST: one LOG IN click, then app MFA_REQUIRED.
+The app reported selecting email delivery via the footer “Email Us Opens in
+new window”, followed by no code-send control on an account page (LOG OUT,
+MyDashboard, Profile, MySmartEnergy). Two fresh strict PSEG-email Gmail reads
+found zero codes; OTP calls were zero. No further authentication was authorized
+or performed for this correction. These are supplied observations, not a new
+live test or proof of a genuine provider MFA challenge.
+
+The reproduced defect was a cached IdP URL followed by a content-read redirect
+to account HTML. Broad MFA keywords in that HTML incorrectly enabled the
+substring Email selector and clicked the contact link. Manual login now checks
+the exact HTTPS identity origin after settling, before classification. Exact
+visible labels scoped to authentication controls replace substring factor/send
+selectors; account/untrusted pages cannot receive factor, send or OTP actions.
+Unknown controls or CAPTCHA stop. Trust is rechecked across awaited DOM reads,
+visibility checks and actions. A legitimate account landing follows the existing
+energy navigation and real verified session capture, rather than returning a
+false MFA_REQUIRED. Unattended recovery, its gate, and integration 2.4.18 are
+unchanged; only the automation app becomes 2.4.20.
+
+The existing pending-challenge API remains the only two-phase continuation:
+use its real provider code only when a recognized visible OTP form exists on
+the trusted identity page. A preexisting OTP field causes no send; a new send
+is attempted at most once, with uncertain results stopping rather than retrying.
+No fabricated OTP, repeated credential submission, new rearm/override or
+CAPTCHA/stealth improvement is introduced. No runtime gate/config was changed.
+
+Offline regressions call the actual simulate_realistic_browsing method with
+inert DOM/wire doubles, including real energy readiness/capture/private state
+write. The pre-fix run returned MFA_REQUIRED for the redirect/contact fixture;
+the fixed run captures the energy session with no footer/factor/send/OTP action.
+Additional fixtures cover a single genuine factor/send, supplied-code completion,
+hidden controls, unknown/CAPTCHA pages, hostile origins, navigation during
+visibility/factor/send, an existing OTP field and uncertain-send secret redaction.
+These do not prove current provider labels or delivery behavior: unfamiliar
+labels, delayed forms or iframe-only challenges fail closed and require human
+review. No installed browser/provider, deployment, or long-term renewal was
+verified. A new live attempt still requires separate explicit authorization.
+
 ## Deployment acceptance (operator, after merge)
 
 No live provider operation is part of offline tests or PR preparation.
