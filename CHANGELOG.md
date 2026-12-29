@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.24 (integration only)
+
+- Fix the flat-format guard rejecting TOU chart envelopes containing explicitly empty base-meter legend/identity markers. Such markers contain no competing readings and remain available to the existing TOU identity validator.
+- Preserve fail-closed rejection when flat and TOU channels both carry data, including zero-only readings; missing/null/malformed data is not considered an empty marker. Do not prefer a populated total over a breakdown or discard either silently.
+- Integration only; automation app remains 2.4.22. No authentication, statistic-ID, recorder-history, Energy-preference or automatic-backfill changes. Synthetic full-envelope regressions reproduce the prior refusal; real-account payload diagnosis and live acceptance remain separate.
+
 ## 2.4.23 integration / 2.4.22 automation app (candidate, diagnostic only)
 
 - Distinguish fixed precredential browser substages and timeout/navigation/page-closed/locator-ambiguity/inspection error categories without retaining or exporting raw exceptions. Authentication, stop boundaries, request counts and persistent gate behavior are unchanged; no retry or rearm is added.

@@ -1,5 +1,30 @@
 # Grid imports, exports, and backfills
 
+## TOU compatibility correction in 2.4.24
+
+A TOU chart can include empty base-meter legend/identity markers whose names
+also match the flat (180) pattern. Integration 2.4.22's initial format guard
+incorrectly counted those empty markers as a competing flat energy source.
+2.4.24 preserves the existing TOU path when all flat-named entries contain
+explicitly empty data lists. The markers remain present for the TOU decoder's
+matching-generation identity validation. No readings are dropped or rewritten.
+
+Both flat and TOU populated representations still cause an ambiguity error,
+even if every reading in one channel is zero. Missing, null or malformed data
+is not considered harmless empty metadata. There is no automatic selection of
+a total versus its breakdown, no net-to-gross conversion, and no new backfill.
+An empty TOU legend entry likewise does not block a verified flat channel pair.
+
+This correction is demonstrated by synthetic full-envelope regressions, not a
+capture of any live account's response. To confirm applicability to a specific
+refusal, the only additional evidence needed is whether flat-named entries are
+empty lists and TOU entries contain points (plus series types/counts); no meter
+identifiers, readings, timestamps, credentials or raw response is required.
+After separately approved installation, verify the ordinary current-data update
+and existing four TOU statistic IDs before considering any historical import.
+Automation app remains 2.4.22; no new login, gate reset or Energy changes are
+part of this parser correction.
+
 ## Flat-rate grid channels in 2.4.22
 
 Integration 2.4.22 adds conservative support for the evidenced flat chart shape:
