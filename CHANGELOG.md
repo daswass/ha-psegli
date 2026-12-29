@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.22 (integration only)
+
+- Recognize the narrow flat-rate (180) signed grid column-pair format before indexing by display name, preserving both channels instead of overwriting one. Require exact meter/empty-g-marker identity, explicit kWh, aligned hourly coverage and unambiguous signs.
+- Add separate external statistics psegli:flat_usage and psegli:flat_export; preserve all four existing TOU IDs. No Energy configuration changes, migration, automatic backfill, authentication changes or automation-app version bump (app stays 2.4.21).
+- Fail closed on unknown/overlapping representations, missing readings, single mixed-sign net channels and ambiguous zero-only pairs. Synthetic offline regressions only; reporter/live acceptance remains outstanding. See [flat-rate acceptance](docs/energy-statistics.md#flat-rate-grid-channels-in-2422).
+
 ## 2.4.21 (integration and automation app)
 
 - Package the already-merged PR #37 bounded recovery/manual-rearm diagnostics as an explicit release. No authentication behavior or safety limit changes.

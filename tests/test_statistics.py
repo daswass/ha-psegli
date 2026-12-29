@@ -181,6 +181,30 @@ class RecorderTests(unittest.IsolatedAsyncioTestCase):
         await pseg.async_import_usage(None, {name: series([5])})
         self.assertEqual(list(dict(sorted(self.rows["psegli:off_peak_usage"].items())).values()), [0, 5, 6, 7])
 
+    async def test_flat_parser_recorder_metadata_and_tou_history_unchanged(self):
+        from test_flat_series import fixture, parse
+        await pseg.async_import_usage(None, august_15())
+        existing = {k: dict(v) for k, v in self.rows.items()}
+        metadata = []
+        original = self.enqueue
+        def capture(hass, meta, rows):
+            metadata.append(meta)
+            original(hass, meta, rows)
+        with patch("homeassistant.components.recorder.statistics.async_add_external_statistics", capture):
+            await pseg.async_import_usage(None, parse(fixture()))
+        self.assertEqual({m["statistic_id"] for m in metadata},
+                         {"psegli:flat_usage", "psegli:flat_export"})
+        for meta in metadata:
+            self.assertEqual(meta["unit_of_measurement"], "kWh")
+            self.assertTrue(meta["has_sum"])
+        self.assertEqual(max(self.rows["psegli:flat_usage"].values()), 5)
+        self.assertEqual(max(self.rows["psegli:flat_export"].values()), 3)
+        expected = {k: dict(v) for k, v in self.rows.items()}
+        await pseg.async_import_usage(None, parse(fixture()))
+        self.assertEqual(expected, self.rows)
+        for key, rows in existing.items():
+            self.assertEqual(rows, self.rows[key])
+
     async def test_backfill_before_existing_history_preserves_later_energy(self):
         name = "Meter #1 - Off-Peak"
         start = datetime(2026, 8, 15, 12, tzinfo=pseg.LOCAL_TIME)
