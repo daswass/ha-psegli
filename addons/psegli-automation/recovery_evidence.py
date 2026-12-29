@@ -11,7 +11,7 @@ STAGES = frozenset({
     "energy_dashboard", "account_sso_bootstrap", "account_energy_redirect",
     "account_login_navigation", "account_bootstrap_wait", "energy_redirect",
     "credential_completion_wait", "verified", "protected_data_unavailable",
-    "human_action_required", "unexpected_location", "authentication_incomplete",
+    "human_action_required", "authentication_error", "document_unclassified", "unexpected_location", "authentication_incomplete",
     "login_readiness_timeout", "protected_data", "gate_write",
 })
 REASONS = frozenset({
@@ -26,6 +26,8 @@ ENUMS = {"event": frozenset({"resume", "recover", "manual_rearm"}),
          "stage": STAGES, "reason": REASONS,
          "outcome": frozenset({"verified", "denied", "unknown"})}
 DETAIL_ENUMS = {
+    "document_class": frozenset({"identity", "account_bootstrap", "unknown"}),
+    "matched_category": frozenset({"none", "otp", "factor", "captcha", "auth_error", "generic_alert", "unknown"}),
     "precredential_step": frozenset({
         "initial_goto", "account_location_inspection", "human_action_inspection",
         "credential_form_inspection", "credential_fill",

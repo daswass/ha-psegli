@@ -7,6 +7,7 @@ import asyncio
 from urllib.parse import urlparse, parse_qs
 import json
 from recovery_transaction import RecoveryTransaction
+from recovery_decision import observe_document
 
 IDENTITY = "id.myaccount.psegliny.com"
 
@@ -25,23 +26,12 @@ def account_bootstrap_page(url):
             and u.path == "/user/login")
 
 
-async def visible(page, selector):
-    for item in await page.locator(selector).all():
-        if await item.is_visible():
-            return True
-    return False
-
-
 async def human_action(page):
-    # Visible elements only: hidden OTP templates/passive CAPTCHA anchors are
-    # not a challenge. Unknown pages/errors still stop without another action.
-    return await visible(page, 'input[autocomplete="one-time-code"], input[name="credentials.passcode"], input[name="passcode"], [data-se="authenticator-verification"], [data-se="authenticator-enroll-list"], iframe[title*="challenge" i], iframe[src*="/bframe"], [role="alert"], .o-form-error-container')
+    return await observe_document(page, 'identity')
 
 
 async def bootstrap_challenge(page):
-    # A loading document's generic alert is not authentication UI. Explicit
-    # visible OTP/factor/challenge controls still stop even on the bootstrap.
-    return await visible(page, 'input[autocomplete="one-time-code"], input[name="credentials.passcode"], input[name="passcode"], [data-se="authenticator-verification"], [data-se="authenticator-enroll-list"], iframe[title*="challenge" i], iframe[src*="/bframe"]')
+    return await observe_document(page, 'account_bootstrap')
 
 
 async def bind_controls(page, locators):
@@ -223,12 +213,16 @@ async def primary_attempt(browser, timeout=40):
                 verified = await browser.wait_for_verified_dashboard(timeout=15)
                 diagnostics["stage"] = "verified" if verified else "protected_data_unavailable"
                 return verified
-            precredential_step = "human_action_inspection"
             precredential_step = "account_location_inspection"
             if not submitted and account_bootstrap_page(page.url):
-                if await transaction.observe(page, lambda: bootstrap_challenge(page),
-                                             lambda url: account_bootstrap_page(url) or identity_page(url) or browser.is_account_dashboard(url)):
-                    diagnostics["stage"] = "human_action_required"
+                decision = await transaction.observe(page, lambda: bootstrap_challenge(page),
+                                             lambda url: account_bootstrap_page(url) or identity_page(url) or browser.is_account_dashboard(url))
+                if not account_bootstrap_page(page.url):
+                    continue
+                diagnostics.update(document_class=decision.document_class, matched_category=decision.matched_category)
+                # Bootstrap alerts never grant credential permission here.
+                if decision.stop_stage and decision.matched_category != 'generic_alert':
+                    diagnostics['stage'] = decision.stop_stage
                     return False
                 # domcontentloaded need not include the page's JavaScript SSO
                 # redirect. Observe only this exact known document, within the
@@ -242,19 +236,21 @@ async def primary_attempt(browser, timeout=40):
                 diagnostics["stage"] = "unexpected_location"
                 return False
             precredential_step = "human_action_inspection"
-            if await transaction.observe(page, lambda: human_action(page),
-                                         lambda url: identity_page(url) or account_bootstrap_page(url) or browser.is_account_dashboard(url)):
-                diagnostics["stage"] = "human_action_required"
-                return False
+            decision = await transaction.observe(page, lambda: human_action(page),
+                                         lambda url: identity_page(url) or account_bootstrap_page(url) or browser.is_account_dashboard(url))
             if not identity_page(page.url):
-                # A replaced allowlisted document must be classified afresh.
                 continue
+            diagnostics.update(document_class=decision.document_class, matched_category=decision.matched_category)
+            if decision.stop_stage:
+                diagnostics['stage'] = decision.stop_stage
+                return False
             if not submitted:
                 precredential_step = "credential_form_inspection"
-                username = page.locator('input[name="username"]:visible, input[type="email"]:visible').first
-                password = page.locator('input[name="password"]:visible, input[type="password"]:visible').first
+                usernames = page.locator('input[name="username"]:visible, input[type="email"]:visible')
+                passwords = page.locator('input[name="password"]:visible, input[type="password"]:visible')
+                username, password = usernames.first, passwords.first
                 button = page.get_by_role("button", name="LOG IN", exact=True)
-                if await username.count() and await password.count() and await button.count() == 1:
+                if decision.form_ready and await usernames.count() == 1 and await passwords.count() == 1 and await button.count() == 1:
                     precredential_step = "credential_fill"
                     bound_document, bound_handles = await bind_controls(page, (username, password, button))
                     username, password, button = bound_handles
@@ -267,8 +263,10 @@ async def primary_attempt(browser, timeout=40):
                     # Provider-supported remember-device options are not guessed.
                     # Existing trusted cookies/local storage are loaded unchanged.
                     precredential_step = "human_action_inspection"
-                    if await transaction.observe(page, lambda: human_action(page), identity_page):
-                        diagnostics["stage"] = "human_action_required"
+                    decision = await transaction.observe(page, lambda: human_action(page), identity_page)
+                    diagnostics.update(document_class=decision.document_class, matched_category=decision.matched_category)
+                    if decision.stop_stage or not decision.form_ready:
+                        diagnostics['stage'] = decision.stop_stage or 'document_unclassified'
                         return False
                     precredential_step = "account_location_inspection"
                     if not identity_page(page.url):

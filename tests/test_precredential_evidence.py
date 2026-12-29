@@ -44,7 +44,7 @@ class PrecredentialEvidence(unittest.IsolatedAsyncioTestCase):
                         result = original_locator(selector)
                         if 'one-time-code' not in selector:
                             if step == 'credential_form_inspection':
-                                result.first.count = AsyncMock(side_effect=exception)
+                                result.count = AsyncMock(side_effect=exception)
                             else:
                                 result.first.fill = AsyncMock(side_effect=exception)
                         return result

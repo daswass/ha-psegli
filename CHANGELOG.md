@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.26 integration / 2.4.24 automation app (candidate)
+
+- Replace the conflated human-action boolean with an atomic, finite document decision. Explicit OTP/factor/CAPTCHA markers stop as human action; authentication-error structure stops separately; generic alerts and unknown/ambiguous states stop without falsely claiming MFA is required. Fixed categories survive both packaged sanitizers and HA receipts.
+- Require unique enabled login controls and fresh classification before the existing sole credential action. Preserve challenge stops, durable gate/cooldown, zero-retry guarded transport, verified authoritative snapshot handoff and HA import milestones.
+- No provider evidence establishes a safe informational-alert identity allow-rule. Therefore informational-looking identity alerts remain stopped: this release corrects classification and ambiguity safety, not the unknown live cause or a proven live restoration. No new live login/MFA cycle is justified merely to collect categories. See [decision limits and acceptance](docs/recovery-decision.md).
+
 ## 2.4.25 integration / 2.4.23 automation app (candidate)
 
 - Introduce a shared recovery transaction observation/finalization boundary: bounded allowlisted bootstrap settling, document-bound credential controls, one durable credential permission, and separate protected/persisted/HA-accepted/import-committed milestones. Unknown errors and provider challenges still stop; no credential retries or gate-policy loosening.

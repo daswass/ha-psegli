@@ -70,6 +70,9 @@ class Page:
     async def route(self, pattern, handler): pass
     async def unroute(self, pattern, handler): pass
     async def unroute_all(self, **kwargs): pass
+    async def evaluate(self, expression):
+        category = 'otp' if self.outcome == 'initial_challenge' or (self.clicks and self.outcome in {'mfa', 'captcha', 'invalid'}) else 'none'
+        return {'matched_category': category, 'form_ready': True}
     async def evaluate_handle(self, expression): return types.SimpleNamespace(dispose=AsyncMock())
     def bind(self, element):
         element.element_handle = AsyncMock(return_value=element)
@@ -82,7 +85,7 @@ class Page:
             challenged = self.clicks and self.outcome in {'mfa', 'captcha', 'invalid'}
             return types.SimpleNamespace(all=AsyncMock(return_value=[types.SimpleNamespace(is_visible=AsyncMock(return_value=bool(initial or challenged))) ]))
         async def fill(value): self.fills.append(value)
-        return types.SimpleNamespace(first=self.bind(types.SimpleNamespace(count=AsyncMock(return_value=1), fill=fill)))
+        return types.SimpleNamespace(count=AsyncMock(return_value=1), first=self.bind(types.SimpleNamespace(count=AsyncMock(return_value=1), fill=fill)))
     def get_by_role(self, role, **kwargs):
         async def click(**kwargs):
             self.clicks += 1
@@ -119,7 +122,7 @@ class PrimaryTests(unittest.IsolatedAsyncioTestCase):
         b = self.browser(); b.page.url = 'https://id.myaccount.psegliny.com.evil.invalid/login'
         self.assertFalse(await primary.primary_attempt(b)); self.assertFalse(b.page.fills)
     async def test_hidden_template_not_a_challenge(self):
-        b = self.browser(); self.assertFalse(await primary.human_action(b.page))
+        b = self.browser(); self.assertIsNone((await primary.human_action(b.page)).stop_stage)
     async def test_incomplete_submission_never_retried(self):
         b = self.browser('incomplete')
         self.assertFalse(await primary.primary_attempt(b, timeout=0.25)); self.assertEqual(b.page.clicks, 1)
