@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = ROOT / 'addons/psegli-automation'
+sys.path.insert(0, str(ADDON))
 
 def module(name):
     spec = importlib.util.spec_from_file_location(name, ADDON / (name + '.py'))

@@ -57,12 +57,25 @@ class DirectVerifier:
         }
 
     async def protected(self, context):
+        self.protected_reason = "protected_transport"
         try:
             r = await context.request.get(ORIGIN + "/Dashboard/ChartData",
                                           params={"_": int(time.time() * 1000)},
                                           headers={"X-Requested-With": "XMLHttpRequest", "Cache-Control": "no-cache"},
                                           timeout=15000)
-            return r.status == 200 and trusted(r.url, "/Dashboard/ChartData") and chart_valid(await r.json())
+            if r.status != 200:
+                self.protected_reason = "protected_status"
+                return False
+            if not trusted(r.url, "/Dashboard/ChartData"):
+                self.protected_reason = "protected_untrusted"
+                return False
+            self.protected_reason = "protected_json"
+            data = await r.json()
+            self.protected_reason = "protected_schema"
+            if not chart_valid(data):
+                return False
+            self.protected_reason = "verified"
+            return True
         except Exception:
             return False
 

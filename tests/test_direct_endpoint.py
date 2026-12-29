@@ -4,6 +4,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock,MagicMock,patch
 from types import SimpleNamespace
 P=Path(__file__).resolve().parents[1]/'addons/psegli-automation/run.py'
+# Match the app's sibling-module import path for offline source loading.
+sys.path.insert(0, str(P.parent))
 class EndpointTests(unittest.IsolatedAsyncioTestCase):
     def api(self):
         stub=types.ModuleType('auto_login');stub.PSEGAutoLogin=MagicMock();stub.get_fresh_cookies=AsyncMock()

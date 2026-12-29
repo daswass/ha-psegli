@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from test_primary_recovery import Page, primary
 
 ADDON=Path(__file__).resolve().parents[1]/'addons/psegli-automation'
+sys.path.insert(0, str(ADDON))
 def real_browser_module():
     stub=types.ModuleType('playwright.async_api')
     for name in ('async_playwright','Browser','Page','BrowserContext'):setattr(stub,name,MagicMock())
@@ -82,7 +83,9 @@ class RuntimeBoundary(unittest.IsolatedAsyncioTestCase):
                 spec=importlib.util.spec_from_file_location('runtime_boundary_api',ADDON/'run.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
                 with patch.object(real,'async_playwright',return_value=types.SimpleNamespace(start=AsyncMock(return_value=pw))):
                     result=await api.recover_session(api.RecoveryRequest(username='fixture@example.invalid',password='SECRET'))
-                self.assertTrue(result.success);self.assertEqual(result.diagnostics,{'stage':'verified','credential_clicks':1,'credential_post_observed':True,'credential_response_completed':True})
+                self.assertTrue(result.success)
+                self.assertEqual({key: result.diagnostics[key] for key in ('stage', 'credential_clicks', 'credential_post_observed', 'credential_response_completed')}, {'stage':'verified','credential_clicks':1,'credential_post_observed':True,'credential_response_completed':True})
+                self.assertEqual(result.diagnostics['reason'], 'verified')
                 self.assertNotIn('SECRET',str(result));self.assertEqual(page.clicks,1);self.assertFalse(api._auth_lock.locked())
                 self.assertFalse((await api.recover_session(api.RecoveryRequest(username='fixture@example.invalid',password='SECRET'))).success)
                 self.assertEqual(page.clicks,1)

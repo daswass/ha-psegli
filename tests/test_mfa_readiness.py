@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'addons/psegli-automation'))
 stub = types.ModuleType("playwright.async_api")
 for name in ("async_playwright", "Browser", "Page", "BrowserContext"):
     setattr(stub, name, MagicMock())

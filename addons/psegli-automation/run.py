@@ -14,6 +14,7 @@ from pydantic import BaseModel
 import uvicorn
 
 from auto_login import get_fresh_cookies, PSEGAutoLogin
+from recovery_evidence import evidence, sanitize
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -63,6 +64,20 @@ class LoginResponse(BaseModel):
     error: Optional[str] = None
     mfa_required: Optional[bool] = None  # True when MFA needed - call POST /login/mfa with code
 
+
+def session_response(event, reason, *, stage="preflight", outcome="denied", details=None, **kwargs):
+    """Only fixed evidence crosses the response/log boundary."""
+    safe = sanitize(details)
+    diagnostics = evidence(event, reason, safe.get("stage", stage), outcome, safe)
+    log = logger.info if outcome == "verified" else logger.warning
+    log("PSEG recovery evidence %s", diagnostics)
+    return LoginResponse(diagnostics=diagnostics, **kwargs)
+
+
+def manual_diagnostics(browser):
+    safe = sanitize(getattr(browser, "manual_rearm_diagnostics", None))
+    return safe or evidence("manual_rearm", "diagnostics_unavailable")
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint."""
@@ -82,22 +97,23 @@ async def inspect_session(request: ResumeRequest):
 async def resume_session(request: ResumeRequest):
     """Saved-state-only SSO: no credential form, no code delivery, no MFA fallback."""
     if _auth_lock.locked():
-        return LoginResponse(success=False, error="Authentication busy; resume skipped")
+        return session_response("resume", "authentication_busy", success=False, error="Authentication busy; resume skipped")
     async with _auth_lock:
         if _mfa_session is not None:
-            return LoginResponse(success=False, error="Verification pending; resume skipped")
+            return session_response("resume", "verification_pending", success=False, error="Verification pending; resume skipped")
         browser = PSEGAutoLogin(email=request.username, password="", headless=not HEADED)
         try:
             if not browser.load_storage_state():
-                return LoginResponse(success=False, error="No saved identity; manual authentication required")
+                return session_response("resume", "no_saved_identity", stage="load_state", success=False, error="No saved identity; manual authentication required")
             async def resume_only():
                 return await browser.setup_browser() and await browser.try_saved_session()
             if await asyncio.wait_for(resume_only(), timeout=75):
-                return LoginResponse(success=True, cookies=browser.format_cookies_for_api())
-            return LoginResponse(success=False, error="Saved identity cannot authenticate; no verification requested",
-                                 diagnostics=getattr(browser, "resume_diagnostics", {}))
+                return session_response("resume", "verified", outcome="verified", details=getattr(browser, "resume_diagnostics", None), success=True, cookies=browser.format_cookies_for_api())
+            return session_response("resume", "saved_session_rejected", details=getattr(browser, "resume_diagnostics", None), success=False, error="Saved identity cannot authenticate; no verification requested")
+        except asyncio.TimeoutError:
+            return session_response("resume", "timeout", outcome="unknown", details=getattr(browser, "resume_diagnostics", None), success=False, error="Saved session unavailable; no verification requested")
         except Exception:
-            return LoginResponse(success=False, error="Saved session unavailable; no verification requested")
+            return session_response("resume", "operation_error", outcome="unknown", details=getattr(browser, "resume_diagnostics", None), success=False, error="Saved session unavailable; no verification requested")
         finally:
             # Bound both independent shutdown stages: never retain the auth lock
             # indefinitely if Chromium close hangs.
@@ -122,16 +138,17 @@ async def rearm_after_manual(browser):
 async def recover_session(request: RecoveryRequest):
     """Opt-in caller: one ordinary primary login, never the interactive /login."""
     if _auth_lock.locked():
-        return LoginResponse(success=False, error="Authentication busy; recovery skipped")
+        return session_response("recover", "authentication_busy", success=False, error="Authentication busy; recovery skipped")
     async with _auth_lock:
         if _mfa_session is not None:
-            return LoginResponse(success=False, error="Verification pending; recovery skipped")
+            return session_response("recover", "verification_pending", success=False, error="Verification pending; recovery skipped")
         from recovery import RecoveryGate
         from primary_recovery import primary_attempt
         gate = RecoveryGate(request.username)
         if not gate.reserve():
-            return LoginResponse(success=False, error="Recovery blocked or cooling down; manual authentication may be required")
+            return session_response("recover", "gate_blocked", success=False, error="Recovery blocked or cooling down; manual authentication may be required")
         browser = None
+        stage = "browser_setup"
         try:
             browser = PSEGAutoLogin(email=request.username, password=request.password, headless=not HEADED)
             browser.unattended = True
@@ -145,13 +162,17 @@ async def recover_session(request: RecoveryRequest):
             if await asyncio.wait_for(attempt(), timeout=90):
                 cookies = browser.format_cookies_for_api()
                 if cookies:
+                    stage = "gate_write"
                     gate.verified()
-                    return LoginResponse(success=True, cookies=cookies, diagnostics=browser.recovery_diagnostics)
-            return LoginResponse(success=False, error="Primary recovery stopped; manual authentication required; no code delivery requested",
-                                 diagnostics=browser.recovery_diagnostics)
-        except Exception:
-            return LoginResponse(success=False, error="Primary recovery uncertain; manual authentication required",
-                                 diagnostics=getattr(browser, "recovery_diagnostics", {"stage": "browser_setup"}))
+                    return session_response("recover", "verified", outcome="verified", details=browser.recovery_diagnostics, success=True, cookies=cookies)
+            return session_response("recover", "recovery_stopped", details=browser.recovery_diagnostics, success=False, error="Primary recovery stopped; manual authentication required; no code delivery requested")
+        except Exception as exc:
+            details = sanitize(getattr(browser, "recovery_diagnostics", None))
+            reason = "timeout" if isinstance(exc, asyncio.TimeoutError) else "operation_error"
+            if stage == "gate_write":
+                details["stage"] = stage
+                reason = "gate_write_failed"
+            return session_response("recover", reason, stage=stage, outcome="unknown", details=details, success=False, error="Primary recovery uncertain; manual authentication required")
         finally:
             if browser is not None:
                 await browser.cleanup()
@@ -202,7 +223,7 @@ async def _login_locked(request: LoginRequest):
         
         if result:
             logger.info("Login successful, cookies obtained")
-            return LoginResponse(success=True, cookies=result)
+            return LoginResponse(success=True, cookies=result, diagnostics=manual_diagnostics(cookie_getter))
         else:
             logger.warning("Login failed, no cookies returned")
             return LoginResponse(success=False, error="Login failed")
@@ -232,7 +253,7 @@ async def _login_mfa_locked(request: MfaRequest):
         if cookies:
             logger.info("MFA successful, cookies obtained")
             await rearm_after_manual(browser)
-            return LoginResponse(success=True, cookies=cookies)
+            return LoginResponse(success=True, cookies=cookies, diagnostics=manual_diagnostics(browser))
         else:
             failure = getattr(browser, "mfa_failure", None)
             if failure in {"post_mfa_navigation", "post_mfa_readiness"}:
