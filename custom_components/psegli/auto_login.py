@@ -13,6 +13,21 @@ from .recovery_evidence import sanitize
 logger = logging.getLogger(__name__)
 
 
+class SessionCandidate(str):
+    """Backward-compatible cookie candidate with independent safe milestones.
+
+    Cookie contents never appear in repr; callers must still validate the HA
+    transport. Browser verification does not mean HA acceptance/import success.
+    """
+    def __new__(cls, cookies, receipt):
+        value = super().__new__(cls, cookies)
+        value.receipt = sanitize(receipt)
+        return value
+
+    def __repr__(self):
+        return '<SessionCandidate redacted>'
+
+
 def _log_evidence(result, event, fallback="diagnostics_unavailable"):
     """Retain fixed evidence in HA logs without logging any response/error text.
 
@@ -222,7 +237,8 @@ async def resume_saved_session(username: str) -> Optional[str]:
                     return None
                 result = await response.json()
                 _log_evidence(result, "resume")
-                return result.get("cookies") if result.get("success") else None
+                cookies = result.get("cookies") if result.get("success") else None
+                return SessionCandidate(cookies, result.get("diagnostics")) if isinstance(cookies, str) and cookies.strip() else None
     except TimeoutError:
         _log_evidence(None, "resume", "timeout")
         return None
@@ -254,7 +270,7 @@ async def recover_session(username: str, password: str) -> Optional[str]:
                 if not isinstance(result, dict) or result.get("success") is not True:
                     return None
                 cookies = result.get("cookies")
-                return cookies if isinstance(cookies, str) and cookies.strip() else None
+                return SessionCandidate(cookies, result.get("diagnostics")) if isinstance(cookies, str) and cookies.strip() else None
     except TimeoutError:
         _log_evidence(None, "recover", "timeout")
         return None

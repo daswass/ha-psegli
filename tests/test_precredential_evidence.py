@@ -119,8 +119,8 @@ class PrecredentialEvidence(unittest.IsolatedAsyncioTestCase):
 
     async def test_postsubmission_errors_are_not_precredential(self):
         browser = flow_tests.PrimaryTests().browser()
-        browser.page.get_by_role = lambda *args, **kwargs: types.SimpleNamespace(
-            count=AsyncMock(return_value=1), click=AsyncMock(side_effect=driver_error("PRIVATE")))
+        browser.page.get_by_role = lambda *args, **kwargs: browser.page.bind(types.SimpleNamespace(
+            count=AsyncMock(return_value=1), click=AsyncMock(side_effect=driver_error("PRIVATE"))))
         with self.assertRaises(Exception):
             await primary.primary_attempt(browser)
         self.assertEqual(browser.recovery_diagnostics["credential_clicks"], 1)

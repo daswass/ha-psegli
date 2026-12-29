@@ -102,13 +102,18 @@ async def resume_session(request: ResumeRequest):
         if _mfa_session is not None:
             return session_response("resume", "verification_pending", success=False, error="Verification pending; resume skipped")
         browser = PSEGAutoLogin(email=request.username, password="", headless=not HEADED)
+        from recovery_transaction import RecoveryTransaction
+        browser.recovery_diagnostics = {}
+        transaction = RecoveryTransaction(browser.recovery_diagnostics, asyncio.get_running_loop().time() + 75)
+        browser.transaction = transaction
         try:
             if not browser.load_storage_state():
                 return session_response("resume", "no_saved_identity", stage="load_state", success=False, error="No saved identity; manual authentication required")
             async def resume_only():
                 return await browser.setup_browser() and await browser.try_saved_session()
             if await asyncio.wait_for(resume_only(), timeout=75):
-                return session_response("resume", "verified", outcome="verified", details=getattr(browser, "resume_diagnostics", None), success=True, cookies=browser.format_cookies_for_api())
+                details = {**getattr(browser, "resume_diagnostics", {}), **browser.recovery_diagnostics}
+                return session_response("resume", "verified", outcome="verified", details=details, success=True, cookies=browser.format_cookies_for_api())
             return session_response("resume", "saved_session_rejected", details=getattr(browser, "resume_diagnostics", None), success=False, error="Saved identity cannot authenticate; no verification requested")
         except asyncio.TimeoutError:
             return session_response("resume", "timeout", outcome="unknown", details=getattr(browser, "resume_diagnostics", None), success=False, error="Saved session unavailable; no verification requested")
@@ -253,7 +258,10 @@ async def _login_mfa_locked(request: MfaRequest):
         if cookies:
             logger.info("MFA successful, cookies obtained")
             await rearm_after_manual(browser)
-            return LoginResponse(success=True, cookies=cookies, diagnostics=manual_diagnostics(browser))
+            # Rearm performs final protected verification and may rotate/delete
+            # target cookies. Never return the pre-finalization string.
+            cookies = browser.format_cookies_for_api()
+            return LoginResponse(success=bool(cookies), cookies=cookies or None, diagnostics=manual_diagnostics(browser))
         else:
             failure = getattr(browser, "mfa_failure", None)
             if failure in {"post_mfa_navigation", "post_mfa_readiness"}:

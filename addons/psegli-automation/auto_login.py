@@ -56,6 +56,9 @@ class PSEGAutoLogin:
         self.fresh = False
         self.unattended = False
         self.resume_diagnostics = {}
+        from recovery_transaction import RecoveryTransaction
+        self.recovery_diagnostics = {}
+        self.transaction = RecoveryTransaction(self.recovery_diagnostics, 0)
         self.state_path = Path("/data/sessions") / (hashlib.sha256(email.strip().lower().encode()).hexdigest() + ".json")
         
         # URLs for the realistic browsing flow
@@ -104,9 +107,17 @@ class PSEGAutoLogin:
             cookies = await self.context.cookies([self.final_dashboard])
             if not any(c["name"] == "MM_SID" and c["value"] for c in cookies):
                 return False
-        self.target_cookies = cookies
-        self.login_cookies = {c["name"]: c["value"] for c in cookies}
         state = await self.context.storage_state()
+        # One authoritative post-verification snapshot supplies BOTH durable
+        # state and handoff values. The earlier scoped-cookie lookup identifies
+        # applicable scopes, not values that might rotate during storage_state.
+        scopes = {(c.get("name"), c.get("domain"), c.get("path")) for c in cookies}
+        cookies = [c for c in state.get("cookies", []) if
+                   (c.get("name"), c.get("domain"), c.get("path")) in scopes]
+        if len([c for c in cookies if c.get("name") == "MM_SID" and c.get("value")]) != 1:
+            return False
+        if len([c for c in cookies if c.get("name") == "__RequestVerificationToken"]) > 1:
+            return False
         if self.state_path.parent.is_symlink():
             raise ValueError("Private session directory cannot be a symlink")
         self.state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -119,10 +130,37 @@ class PSEGAutoLogin:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp, self.state_path)
+            directory = os.open(self.state_path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             if os.path.exists(temp):
                 os.unlink(temp)
+        self.target_cookies = cookies
+        self.login_cookies = {c["name"]: c["value"] for c in cookies}
         return True
+
+    async def finalize_session(self):
+        """Shared manual/automatic protected check and post-rotation snapshot."""
+        from direct_verify import DirectVerifier
+        from recovery_transaction import finalize_verified_session
+        verifier = DirectVerifier()
+        async def verify():
+            result = await verifier.protected(self.context)
+            self.protected_reason = getattr(verifier, "protected_reason", "protected_unavailable")
+            return result
+        async def capture():
+            # Verification already ran against this context. Capture without
+            # issuing another protected request that could rotate the snapshot.
+            previous = self.unattended
+            self.unattended = False
+            try:
+                return await self.capture_verified_session()
+            finally:
+                self.unattended = previous
+        return await finalize_verified_session(self, verify, capture)
 
     async def wait_for_verified_dashboard(self, timeout=20) -> bool:
         """Wait for authentication evidence, not an idle analytics network.
@@ -132,7 +170,7 @@ class PSEGAutoLogin:
         """
         async def verify():
             while True:
-                if await self.capture_verified_session():
+                if await self.finalize_session():
                     return True
                 await asyncio.sleep(0.25)
 
@@ -262,19 +300,21 @@ class PSEGAutoLogin:
             return False
 
     async def settled_page_content(self):
-        """Read during redirects safely, retrying only the read, never form submission."""
-        for attempt in range(3):
-            try:
-                await self.page.wait_for_load_state("domcontentloaded", timeout=10000)
-                return await self.page.content()
-            except Exception as exc:
-                # Playwright raises while the document is being replaced. Never
-                # log the exception text, which may embed provider URLs/tokens.
-                message = str(exc).lower()
-                if attempt == 2 or not any(term in message for term in (
-                        "navigating", "navigation", "execution context was destroyed")):
-                    raise
-                await asyncio.sleep(0.5)
+        """Share bounded document observation; never repeat a navigation/action."""
+        from primary_recovery import account_bootstrap_page
+        self.transaction.deadline = asyncio.get_running_loop().time() + 10
+        def trusted(url):
+            target = urlparse(str(url))
+            return (self.is_identity_origin(url) or self.is_account_dashboard(url) or
+                    account_bootstrap_page(url) or
+                    (target.scheme == "https" and target.hostname == "mysmartenergy.psegliny.com"
+                     and target.port in (None, 443) and target.username is None
+                     and target.path.rstrip("/") == "/Dashboard"))
+        async def read():
+            remaining = max(1, int((self.transaction.deadline - asyncio.get_running_loop().time()) * 1000))
+            await self.page.wait_for_load_state("domcontentloaded", timeout=remaining)
+            return await self.page.content()
+        return await self.transaction.observe(self.page, read, trusted)
 
     @staticmethod
     def is_identity_origin(url):
@@ -553,27 +593,26 @@ class PSEGAutoLogin:
         from recovery_evidence import evidence
         reason, stage, outcome = "operation_error", "protected_data", "unknown"
         try:
-            from direct_verify import DirectVerifier
             from recovery import RecoveryGate
-            verifier = DirectVerifier()
-            if await verifier.protected(self.context):
+            if await self.finalize_session():
                 stage = "gate_write"
                 reason = "gate_write_failed"
                 RecoveryGate(self.email).verified()
                 reason, outcome = "verified", "verified"
             else:
-                reason = getattr(verifier, "protected_reason", "protected_unavailable")
+                reason = getattr(self, "protected_reason", "protected_unavailable")
                 outcome = "unknown" if reason == "protected_transport" else "denied"
         except Exception:
             # Cancellation remains propagating; never expose exception messages.
             pass
-        self.manual_rearm_diagnostics = evidence("manual_rearm", reason, stage, outcome)
+        self.manual_rearm_diagnostics = evidence("manual_rearm", reason, stage, outcome,
+                                                  self.recovery_diagnostics)
         log = _LOGGER.info if outcome == "verified" else _LOGGER.warning
         log("PSEG recovery evidence %s", self.manual_rearm_diagnostics)
         return self.manual_rearm_diagnostics
 
     async def setup_ordinary_browser(self):
-        """Normal browser defaults; no stealth scripts/interception for recovery."""
+        """Normal browser defaults; only the controller's submit safety guard."""
         self.playwright = await async_playwright().start()
         self.browser = await self.playwright.chromium.launch(
             headless=self.headless, args=['--no-sandbox', '--disable-dev-shm-usage'])

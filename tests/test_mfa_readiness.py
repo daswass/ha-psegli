@@ -26,7 +26,9 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
         c.state_path = Path(tmp) / "sessions/state.json"
         token = types.SimpleNamespace(count=AsyncMock(return_value=1), input_value=AsyncMock(return_value="fake-token"))
         c.page = types.SimpleNamespace(url=c.final_dashboard, locator=lambda _: types.SimpleNamespace(first=token))
-        c.context = types.SimpleNamespace(cookies=AsyncMock(return_value=[dict(name="MM_SID", value="fake")]), storage_state=AsyncMock(return_value={"cookies": [], "origins": []}))
+        chart = {"Data": {"series": [{"name": "Meter", "type": "column", "data": [{"x": 1794614400000, "y": 1}]}]}}
+        response = types.SimpleNamespace(status=200, url=c.final_dashboard + "/ChartData", json=AsyncMock(return_value=chart))
+        c.context = types.SimpleNamespace(request=types.SimpleNamespace(get=AsyncMock(return_value=response)), cookies=AsyncMock(return_value=[dict(name="MM_SID", value="fake")]), storage_state=AsyncMock(return_value={"cookies": [dict(name="MM_SID", value="fake")], "origins": []}))
         return c, token
 
     async def test_valid_dashboard_without_network_idle(self):
@@ -35,7 +37,20 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
             c.page.wait_for_load_state = AsyncMock(side_effect=AssertionError("must not wait for idle"))
             self.assertTrue(await c.wait_for_verified_dashboard(timeout=0.1))
             c.page.wait_for_load_state.assert_not_called()
+            c.context.request.get.assert_awaited_once()
             self.assertTrue(c.state_path.exists())
+
+    async def test_protected_denial_never_captures_even_with_dashboard_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c, _ = self.make_browser(tmp)
+            response = c.context.request.get.return_value
+            response.status = 403
+            self.assertFalse(await c.wait_for_verified_dashboard(timeout=0.01))
+            c.context.storage_state.assert_not_awaited()
+            response.json.assert_not_awaited()
+            self.assertGreaterEqual(c.context.request.get.await_count, 1)
+            self.assertFalse(c.state_path.exists())
+            self.assertFalse(c.login_cookies)
 
     async def test_delayed_token_and_cookie(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +81,7 @@ class Readiness(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_timeout_error_propagates(self):
         c = browser.PSEGAutoLogin("fake", "fake")
-        c.capture_verified_session = AsyncMock(side_effect=OSError("private detail"))
+        c.finalize_session = AsyncMock(side_effect=OSError("private detail"))
         with self.assertRaises(OSError):
             await c.wait_for_verified_dashboard(timeout=0.1)
 
@@ -213,7 +228,7 @@ class Endpoint(unittest.IsolatedAsyncioTestCase):
         for outcome in ("fake-cookie", RuntimeError("secret"), asyncio.CancelledError()):
             with self.subTest(outcome=type(outcome).__name__):
                 api = self.api()
-                fake = types.SimpleNamespace(continue_after_mfa=AsyncMock(), cleanup=AsyncMock(), rearm_after_manual=AsyncMock())
+                fake = types.SimpleNamespace(continue_after_mfa=AsyncMock(), cleanup=AsyncMock(), rearm_after_manual=AsyncMock(), format_cookies_for_api=lambda: "fake-cookie")
                 if isinstance(outcome, BaseException): fake.continue_after_mfa.side_effect = outcome
                 else: fake.continue_after_mfa.return_value = outcome
                 api._mfa_session = fake

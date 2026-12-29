@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.25 integration / 2.4.23 automation app (candidate)
+
+- Introduce a shared recovery transaction observation/finalization boundary: bounded allowlisted bootstrap settling, document-bound credential controls, one durable credential permission, and separate protected/persisted/HA-accepted/import-committed milestones. Unknown errors and provider challenges still stop; no credential retries or gate-policy loosening.
+- Manual and automatic finalization capture post-verification cookies/storage before handoff. HA independently validates the hourly data path; data/transport failures do not initiate another login. Preserve all TOU/flat parser fixes and IDs.
+- Add opt-in localhost real-Chromium tests invoking the production Python controller, verifier, snapshot capture and HA HTTP client/parser, plus cancellation, navigation replacement and state handoff regressions. No live authentication/restoration/deployment is claimed. See [transaction contract and acceptance](docs/recovery-transaction.md).
+
 ## 2.4.24 (integration only)
 
 - Fix the flat-format guard rejecting TOU chart envelopes containing explicitly empty base-meter legend/identity markers. Such markers contain no competing readings and remain available to the existing TOU identity validator.

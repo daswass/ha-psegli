@@ -67,13 +67,22 @@ class Page:
     def on(self, event, callback): self.listeners[event] = callback
     def remove_listener(self, event, callback): self.listeners.pop(event)
     async def goto(self, url, **kwargs): self.navigation.append(url)
+    async def route(self, pattern, handler): pass
+    async def unroute(self, pattern, handler): pass
+    async def unroute_all(self, **kwargs): pass
+    async def evaluate_handle(self, expression): return types.SimpleNamespace(dispose=AsyncMock())
+    def bind(self, element):
+        element.element_handle = AsyncMock(return_value=element)
+        element.evaluate = AsyncMock(return_value=True)
+        element.dispose = AsyncMock()
+        return element
     def locator(self, selector):
         if 'one-time-code' in selector:
             initial = self.outcome == 'initial_challenge'
             challenged = self.clicks and self.outcome in {'mfa', 'captcha', 'invalid'}
             return types.SimpleNamespace(all=AsyncMock(return_value=[types.SimpleNamespace(is_visible=AsyncMock(return_value=bool(initial or challenged))) ]))
         async def fill(value): self.fills.append(value)
-        return types.SimpleNamespace(first=types.SimpleNamespace(count=AsyncMock(return_value=1), fill=fill))
+        return types.SimpleNamespace(first=self.bind(types.SimpleNamespace(count=AsyncMock(return_value=1), fill=fill)))
     def get_by_role(self, role, **kwargs):
         async def click(**kwargs):
             self.clicks += 1
@@ -84,9 +93,9 @@ class Page:
                 observed=request if self.outcome == 'success' else telemetry
                 self.listeners['request'](telemetry)
                 response=types.SimpleNamespace(url=observed.url,request=observed,finished=AsyncMock())
-                await self.listeners['response'](response)
+                if self.outcome == 'success': self.listeners['requestfinished'](request)
                 self.url = 'https://myaccount.psegliny.com/dashboards'
-        return types.SimpleNamespace(count=AsyncMock(return_value=1), click=click)
+        return self.bind(types.SimpleNamespace(count=AsyncMock(return_value=1), click=click))
 
 class PrimaryTests(unittest.IsolatedAsyncioTestCase):
     def browser(self, outcome='success'):

@@ -41,15 +41,15 @@ class Browser(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             c=browser.PSEGAutoLogin('fake@example.invalid','not-real');c.state_path=Path(tmp)/'sessions/account.json'
             c.page=types.SimpleNamespace(url=c.final_dashboard,locator=lambda _:types.SimpleNamespace(first=types.SimpleNamespace(count=AsyncMock(return_value=1),input_value=AsyncMock(return_value='fake-token'))))
-            c.context=types.SimpleNamespace(cookies=AsyncMock(return_value=[dict(name='MM_SID',value='fake')]),storage_state=AsyncMock(return_value={'cookies':[],'origins':[]}))
+            c.context=types.SimpleNamespace(cookies=AsyncMock(return_value=[dict(name='MM_SID',value='fake')]),storage_state=AsyncMock(return_value={'cookies':[dict(name='MM_SID',value='fake')],'origins':[]}))
             self.assertTrue(await c.capture_verified_session());c.context.cookies.assert_awaited_once_with([c.final_dashboard])
             self.assertEqual(c.state_path.stat().st_mode&0o777,0o600);self.assertEqual(c.state_path.parent.stat().st_mode&0o777,0o700)
-            self.assertEqual(c.load_storage_state(),{'cookies':[],'origins':[]})
+            self.assertEqual(c.load_storage_state(),{'cookies':[dict(name='MM_SID',value='fake')],'origins':[]})
     async def test_logged_out_not_persisted(self):
         c=browser.PSEGAutoLogin('fake','fake');c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/login')
         c.context=MagicMock();self.assertFalse(await c.capture_verified_session());c.context.storage_state.assert_not_called()
     async def test_saved_session_before_credentials(self):
-        c=browser.PSEGAutoLogin('fake','fake');c.setup_browser=AsyncMock(return_value=True);c.try_saved_session=AsyncMock(return_value=True);c.simulate_realistic_browsing=AsyncMock();c.cleanup=AsyncMock();c.login_cookies={'MM_SID':'fake'}
+        c=browser.PSEGAutoLogin('fake','fake');c.setup_browser=AsyncMock(return_value=True);c.try_saved_session=AsyncMock(return_value=True);c.rearm_after_manual=AsyncMock();c.simulate_realistic_browsing=AsyncMock();c.cleanup=AsyncMock();c.login_cookies={'MM_SID':'fake'}
         self.assertIn('MM_SID=',await c.get_cookies());c.simulate_realistic_browsing.assert_not_called()
 if __name__=='__main__':unittest.main()
 class PendingMFA(unittest.IsolatedAsyncioTestCase):
@@ -142,12 +142,21 @@ class ResumeCleanup(unittest.IsolatedAsyncioTestCase):
 class NavigationRecovery(unittest.IsolatedAsyncioTestCase):
     async def test_transient_document_navigation_retries_only_read(self):
         c=browser.PSEGAutoLogin('fake','fake')
-        c.page=types.SimpleNamespace(wait_for_load_state=AsyncMock(),content=AsyncMock(side_effect=[RuntimeError('Unable to retrieve content because page is navigating'),'<safe>']))
+        error=type('Error',(Exception,),{'__module__':'playwright._impl._errors'})('Execution context was destroyed')
+        reads=0
+        async def content():
+            nonlocal reads
+            reads+=1
+            if reads==1:
+                c.page.url='https://id.myaccount.psegliny.com/oauth2'
+                raise error
+            return '<safe>'
+        c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/login',wait_for_load_state=AsyncMock(),content=AsyncMock(side_effect=content))
         self.assertEqual(await c.settled_page_content(),'<safe>')
         self.assertEqual(c.page.content.await_count,2)
     async def test_non_navigation_error_not_retried(self):
         c=browser.PSEGAutoLogin('fake','fake')
-        c.page=types.SimpleNamespace(wait_for_load_state=AsyncMock(),content=AsyncMock(side_effect=RuntimeError('Other browser failure')))
+        c.page=types.SimpleNamespace(url='https://id.myaccount.psegliny.com/login',wait_for_load_state=AsyncMock(),content=AsyncMock(side_effect=RuntimeError('Other browser failure')))
         with self.assertRaises(RuntimeError):await c.settled_page_content()
         self.assertEqual(c.page.content.await_count,1)
     async def test_fresh_login_skips_saved_identity(self):
@@ -216,8 +225,9 @@ class MalformedDiagnosticState(unittest.IsolatedAsyncioTestCase):
                 c=browser.PSEGAutoLogin('fake','fake');c.load_storage_state=MagicMock(return_value=state)
                 self.assertIn('metadata_status',c.saved_session_metadata())
                 c.page=types.SimpleNamespace(url=c.final_dashboard,goto=AsyncMock())
-                c.capture_verified_session=AsyncMock(return_value=True)
+                c.finalize_session=AsyncMock(return_value=True)
                 self.assertTrue(await c.try_saved_session())
+                c.finalize_session.assert_awaited_once()
     def test_metadata_extraction_failure_is_fixed_fallback(self):
         c=browser.PSEGAutoLogin('fake','fake');c.load_storage_state=MagicMock(side_effect=RuntimeError('SECRET'))
         self.assertEqual(c.saved_session_metadata(),{'saved_state_available':False,'metadata_status':'unavailable'})

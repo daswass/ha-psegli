@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "addons/psegli-automation"))
 stub = types.ModuleType("playwright.async_api")
 for name in ("async_playwright", "Browser", "Page", "BrowserContext"):
     setattr(stub, name, MagicMock())
@@ -133,10 +134,14 @@ class ManualMFABoundary(unittest.IsolatedAsyncioTestCase):
         client.page = page
         async def storage_state():
             page.events.append("capture_storage")
-            return {"cookies": [], "origins": []}
+            return {"cookies": [{"name": "MM_SID", "value": "fixture-cookie"}], "origins": []}
         client.context = types.SimpleNamespace(
             cookies=AsyncMock(return_value=[{"name": "MM_SID", "value": "fixture-cookie"}]),
-            storage_state=storage_state)
+            storage_state=storage_state,
+            request=types.SimpleNamespace(get=AsyncMock(return_value=types.SimpleNamespace(
+                status=200, url="https://mysmartenergy.psegliny.com/Dashboard/ChartData",
+                json=AsyncMock(return_value={"Data": {"series": [{"name": "Meter #123 - Off-Peak",
+                    "type": "column", "data": [{"x": 1738670400000, "y": 1}]}]}})))))
         # Real readiness, capture and private persistence; no mocked final result.
         with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
             client.state_path = Path(tmp) / "sessions/state.json"

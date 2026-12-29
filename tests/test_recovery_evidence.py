@@ -115,13 +115,16 @@ class EvidenceBoundary(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['diagnostics']['reason'], 'gate_blocked')
         api.PSEGAutoLogin.assert_not_called()
 
-    async def test_manual_cookie_success_can_leave_gate_blocked_and_is_visible(self):
+    async def test_manual_cookie_without_protected_data_is_denied_without_persistence(self):
         real = manual_tests.browser
         browser = real.PSEGAutoLogin('private-user', 'PRIVATE-PASSWORD')
         browser.fresh = True
         browser.setup_browser = AsyncMock(return_value=True)
         browser.page = manual_tests.DOMPage('redirect')
         browser.cleanup = AsyncMock()
+        browser.rearm_after_manual = AsyncMock()
+        original_wait = browser.wait_for_verified_dashboard
+        browser.wait_for_verified_dashboard = lambda: original_wait(timeout=0.01)
         response = types.SimpleNamespace(status=403, url=direct.ORIGIN+'/Dashboard/ChartData', json=AsyncMock())
         browser.context = types.SimpleNamespace(request=types.SimpleNamespace(get=AsyncMock(return_value=response)),
             cookies=AsyncMock(return_value=[{'name': 'MM_SID', 'value': 'PRIVATE-COOKIE'}]),
@@ -131,44 +134,51 @@ class EvidenceBoundary(unittest.IsolatedAsyncioTestCase):
             browser.state_path = Path(tmp) / 'sessions/state.json'
             gate = recovery.RecoveryGate('private-user', tmp)
             gate.reserve()
-            with patch.object(sys, 'path', [str(ADDON), *sys.path]), patch.object(real.asyncio, 'sleep', AsyncMock()), patch.dict(sys.modules, {'direct_verify': direct, 'recovery': types.SimpleNamespace(RecoveryGate=lambda username: gate)}):
-                # Actual HA refresh service validates the candidate and calls its
-                # import closure. Only provider HTTP / recorder writes are doubles.
+            real_sleep = asyncio.sleep
+            async def fast_sleep(delay):
+                await real_sleep(0)
+            with patch.object(sys, 'path', [str(ADDON), *sys.path]), patch.object(real.asyncio, 'sleep', fast_sleep), patch.dict(sys.modules, {'direct_verify': direct, 'recovery': types.SimpleNamespace(RecoveryGate=lambda username: gate)}):
+                # Actual HA refresh must reject the denied result before
+                # candidate validation, cookie replacement or usage import.
                 harness = session_tests.SessionConcurrency(methodName='runTest')
                 await harness.asyncSetUp()
                 try:
+                    previous_cookie = harness.entry.data['cookie']
                     harness.module.get_fresh_cookies = self.module.get_fresh_cookies
                     harness.module.check_addon_health = AsyncMock(return_value=True)
                     async def refresh():
                         await harness.handlers['refresh_cookie'](types.SimpleNamespace(data={}))
                     with self.assertLogs(self.module.logger, level='WARNING') as logs:
                         await self.helper_http(api, 'get_fresh_cookies', callback=refresh)
-                    self.assertIn('protected_status', str(logs.output))
+                    self.assertIn('Addon login failed', str(logs.output))
                     self.assertNotIn('PRIVATE-', str(logs.output))
-                    self.assertEqual(harness.entry.data['cookie'], 'MM_SID=PRIVATE-COOKIE')
-                    harness.client._test_connection_sync.assert_called_once()
-                    harness.module.async_import_usage.assert_awaited_once()
+                    self.assertEqual(harness.entry.data['cookie'], previous_cookie)
+                    harness.client._test_connection_sync.assert_not_called()
+                    harness.module.async_import_usage.assert_not_awaited()
                 finally:
                     await harness.asyncTearDown()
                     harness.doCleanups()
                 result = self.last_http_payload
-            self.assertTrue(result['success'])
-            self.assertIn('MM_SID=', result['cookies'])
-            self.assertEqual(result['diagnostics']['reason'], 'protected_status')
-            self.assertEqual(result['diagnostics']['outcome'], 'denied')
+            self.assertFalse(result['success'])
+            self.assertIsNone(result['cookies'])
+            browser.rearm_after_manual.assert_not_awaited()
             self.assertEqual(gate.read()['state'], 'manual_required')
-            self.assertTrue(browser.state_path.exists())
+            self.assertFalse(browser.state_path.exists())
+            browser.context.storage_state.assert_not_awaited()
             self.assertEqual(browser.page.events.count('login'), 1)
             self.assertFalse(set(browser.page.events) & {'footer', 'factor', 'send', 'otp_fill'})
-            browser.context.request.get.assert_awaited_once()
+            self.assertGreaterEqual(browser.context.request.get.await_count, 1)
             response.json.assert_not_awaited()
 
     async def test_verified_manual_gate_write_failure_is_not_verification_failure(self):
         browser = real_browser_module().PSEGAutoLogin('private-user', 'PRIVATE-PASSWORD')
+        browser.finalize_session = AsyncMock(return_value=True)
         verifier = types.SimpleNamespace(protected=AsyncMock(return_value=True))
         gate = types.SimpleNamespace(verified=MagicMock(side_effect=OSError('PRIVATE-PASSWORD')))
         with patch.object(sys, 'path', [str(ADDON), *sys.path]), patch.dict(sys.modules, {'direct_verify': types.SimpleNamespace(DirectVerifier=lambda: verifier), 'recovery': types.SimpleNamespace(RecoveryGate=lambda username: gate)}):
             await browser.rearm_after_manual()
+        browser.finalize_session.assert_awaited_once()
+        gate.verified.assert_called_once()
         self.assertEqual(browser.manual_rearm_diagnostics['reason'], 'gate_write_failed')
         self.assertEqual(browser.manual_rearm_diagnostics['outcome'], 'unknown')
         self.assertNotIn('PRIVATE-', str(browser.manual_rearm_diagnostics))
@@ -239,6 +249,7 @@ class EvidenceBoundary(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_cancellation_propagates_without_gate_write(self):
         browser = real_browser_module().PSEGAutoLogin('private-user', 'PRIVATE-PASSWORD')
+        browser.context = object()
         verifier = types.SimpleNamespace(protected=AsyncMock(side_effect=asyncio.CancelledError()))
         gate = types.SimpleNamespace(verified=MagicMock())
         with patch.dict(sys.modules, {'direct_verify': types.SimpleNamespace(DirectVerifier=lambda: verifier),
@@ -259,7 +270,7 @@ class EvidenceBoundary(unittest.IsolatedAsyncioTestCase):
             get = AsyncMock(return_value=response)
             browser.context = types.SimpleNamespace(request=types.SimpleNamespace(get=get),
                 cookies=AsyncMock(return_value=[{'name': 'MM_SID', 'value': 'PRIVATE-COOKIE'}]),
-                storage_state=AsyncMock(return_value={'cookies': [], 'origins': []}))
+                storage_state=AsyncMock(return_value={'cookies': [{'name': 'MM_SID', 'value': 'PRIVATE-COOKIE'}], 'origins': []}))
             api = self.api(browser)
             with tempfile.TemporaryDirectory() as tmp:
                 browser.state_path = Path(tmp) / 'sessions/state.json'
@@ -276,7 +287,7 @@ class EvidenceBoundary(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('PRIVATE-', str(logs.output))
                 self.assertEqual(gate.read()['state'], 'manual_required' if fail_write else 'ready')
                 if not fail_write: self.assertFalse(gate.reserve())  # cooldown not relaxed
-                get.assert_awaited_once()
+                self.assertEqual(get.await_count, 2)  # readiness and manual rearm each finalize
 
 
 class EvidenceContract(unittest.IsolatedAsyncioTestCase):
