@@ -76,6 +76,8 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
         if request.method == 'POST' and u.path == '/credential':
             self.posts += 1
             self.post_started.set()
+            if self.mode == 'post_auth_error':
+                return web.Response(status=302, headers={'location': self.base + '/identity'})
             if self.mode == 'cancel': await self.release_post.wait()
             if self.mode == 'redirect_post':
                 return web.Response(status=307, headers={'location': self.base + '/credential'})
@@ -111,6 +113,25 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
                 html = '<input autocomplete="one-time-code">'
             else:
                 html = '<form method="post" action="/credential"><input name="username"><input name="password" type="password"><button>LOG IN</button></form>'
+            markers = {
+                'otp': '<input autocomplete="one-time-code">',
+                'factor': '<div data-se="authenticator-verification">factor</div>',
+                'captcha': '<iframe title="challenge" src="/bframe"></iframe>',
+                'auth_error': '<div class="o-form-error-container">error</div>',
+                'generic_info': '<div role="alert">Welcome information</div>',
+                'unknown_alert': '<div role="alert">unrecognized</div>',
+                'unknown_invalid': '<input aria-invalid="true">',
+                'contents_factor': '<div style="display:contents" data-se="authenticator-verification"><span>factor</span></div>',
+                'contents_alert': '<div style="display:contents" role="alert">notice</div>',
+                'zero_height_factor': '<div style="height:0;width:100px;overflow:hidden" data-se="authenticator-verification"></div>',
+                'closed_details_factor': '<details><summary>closed</summary><div data-se="authenticator-verification">factor</div></details>',
+                'info_challenge': '<div role="alert">Welcome information</div><input autocomplete="one-time-code">',
+                'hidden_passive': '<input hidden autocomplete="one-time-code"><iframe hidden src="/bframe"></iframe><a href="/anchor">captcha</a>',
+            }
+            html += markers.get(self.mode, '')
+            if self.mode == 'post_auth_error' and self.posts:
+                html += '<div class="o-form-error-container">error</div>'
+            if self.mode == 'ambiguous_user': html += '<input name="username">'
             if self.mode == 'ambiguous': html += '<button>LOG IN</button>'
             if self.mode == 'unsupported': html = html.replace('method="post"', 'method="post" enctype="text/plain"')
             if self.mode == 'untrusted': html = '<script>location.replace("/unknown")</script>'
@@ -209,7 +230,7 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
         pending = asyncio.create_task(transaction.observe(self.page, read, lambda url: url.startswith(self.base + '/')))
         await self.page.wait_for_function('window.fixtureReadStarted === true')
         await self.page.goto(self.base + '/account')
-        self.assertFalse(await pending)
+        self.assertIsNone((await pending).stop_stage)
         self.assertEqual(reads, 2)
         self.assertEqual(self.posts, 0)
 
@@ -296,3 +317,56 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.execute())
         self.assertEqual(self.posts, 1)
         self.assertEqual(self.wire_credentials, 1)
+
+    async def test_typed_stops_zero_credentials_and_zero_factor_actions(self):
+        for mode, category, stage in [
+            ('otp', 'otp', 'human_action_required'),
+            ('factor', 'factor', 'human_action_required'),
+            ('captcha', 'captcha', 'human_action_required'),
+            ('auth_error', 'auth_error', 'authentication_error'),
+            ('generic_info', 'generic_alert', 'document_unclassified'),
+            ('unknown_alert', 'generic_alert', 'document_unclassified'),
+            ('info_challenge', 'otp', 'human_action_required'),
+            ('unknown_invalid', 'unknown', 'document_unclassified'),
+            ('contents_factor', 'factor', 'human_action_required'),
+            ('contents_alert', 'generic_alert', 'document_unclassified'),
+        ]:
+            with self.subTest(mode=mode):
+                self.mode = mode
+                self.assertFalse(await self.execute())
+                self.assertEqual(self.outcome['matched_category'], category)
+                self.assertEqual(self.outcome['document_class'], 'identity')
+                self.assertEqual(self.outcome['stage'], stage)
+                self.assertEqual(self.outcome['credential_clicks'], 0)
+                self.assertEqual(self.posts, 0)
+                self.assertEqual(self.factor_requests, 0)
+
+    async def test_hidden_templates_and_passive_anchor_do_not_fake_challenge(self):
+        self.mode = 'hidden_passive'
+        self.assertTrue(await self.execute())
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(self.factor_requests, 0)
+
+    async def test_postcredential_authentication_error_never_resubmits(self):
+        self.mode = 'post_auth_error'
+        self.assertFalse(await self.execute())
+        self.assertEqual(self.outcome['matched_category'], 'auth_error')
+        self.assertEqual(self.outcome['stage'], 'authentication_error')
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(self.outcome['credential_clicks'], 1)
+        self.assertEqual(self.factor_requests, 0)
+
+    async def test_duplicate_username_is_not_ready_for_credentials(self):
+        self.mode = 'ambiguous_user'
+        self.assertFalse(await self.execute())
+        self.assertEqual(self.posts, 0)
+
+    async def test_playwright_visibility_parity_zero_size_and_closed_details(self):
+        for mode in ('zero_height_factor', 'closed_details_factor'):
+            with self.subTest(mode=mode):
+                self.mode = mode
+                await self.page.goto(self.base + '/identity')
+                self.assertFalse(await self.page.locator('[data-se=authenticator-verification]').is_visible())
+                self.assertTrue(await self.execute())
+        self.assertEqual(self.posts, 2)
+        self.assertEqual(self.factor_requests, 0)

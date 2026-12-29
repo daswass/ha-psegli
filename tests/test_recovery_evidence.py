@@ -290,6 +290,33 @@ class EvidenceBoundary(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(get.await_count, 2)  # readiness and manual rearm each finalize
 
 
+    async def test_typed_document_stop_survives_actual_controller_http_and_ha(self):
+        import test_primary_recovery as flow
+        for category, stage in [('otp','human_action_required'), ('factor','human_action_required'),
+                                ('captcha','human_action_required'), ('auth_error','authentication_error'),
+                                ('generic_alert','document_unclassified'), ('unknown','document_unclassified')]:
+            with self.subTest(category=category), tempfile.TemporaryDirectory() as tmp:
+                browser = flow.PrimaryTests().browser()
+                browser.page.evaluate = AsyncMock(return_value={'matched_category':category,'form_ready':True})
+                browser.setup_browser = AsyncMock(return_value=True)
+                browser.cleanup = AsyncMock()
+                api = self.api(browser)
+                gate = recovery.RecoveryGate('private-user', tmp)
+                with patch.dict(sys.modules, {'primary_recovery':primary, 'recovery':types.SimpleNamespace(RecoveryGate=lambda username:gate)}):
+                    with self.assertLogs(self.module.logger, level='WARNING') as logs:
+                        self.assertIsNone(await self.helper_http(api))
+                details = self.last_http_payload['diagnostics']
+                self.assertEqual(details['matched_category'], category)
+                self.assertEqual(details['document_class'], 'identity')
+                self.assertEqual(details['stage'], stage)
+                self.assertEqual(details['credential_clicks'], 0)
+                self.assertEqual(browser.page.clicks, 0)
+                self.assertIn(category, str(logs.output))
+                self.assertIn(details['operation_id'], str(logs.output))
+                self.assertNotIn('PRIVATE-', str(logs.output))
+                self.assertEqual(gate.read()['state'], 'manual_required')
+
+
 class EvidenceContract(unittest.IsolatedAsyncioTestCase):
     def helper(self):
         spec = importlib.util.spec_from_file_location('evidence_contract', ADDON / 'recovery_evidence.py')
@@ -305,7 +332,7 @@ class EvidenceContract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(module.sanitize({'credential_clicks': value}), {})
         for value in (1, 0, 'true', [], {}, None):
             self.assertEqual(module.sanitize({'credential_post_observed': value}), {})
-        for key in module.ENUMS:
+        for key in {**module.ENUMS, **module.DETAIL_ENUMS}:
             for value in ('PRIVATE-SECRET', True, 1, [], {}):
                 self.assertEqual(module.sanitize({key: value}), {})
         first = module.evidence('recover', 'verified', 'verified', 'verified',
