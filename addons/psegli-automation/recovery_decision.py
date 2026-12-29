@@ -22,10 +22,30 @@ class DocumentDecision(NamedTuple):
 # challenge interaction or inferred permission from role=alert. Generic alerts
 # are deliberately unresolved even when a login form is otherwise ready.
 OBSERVE_DOCUMENT = r"""() => {
- const visible = e => !!(e && e.isConnected &&
-   getComputedStyle(e).visibility !== 'hidden' &&
-   getComputedStyle(e).visibility !== 'collapse' && e.getClientRects().length &&
-   (e.getBoundingClientRect().width || e.getBoundingClientRect().height));
+ // Match maintained Playwright 1.54 visibility semantics, including contents
+ // containers with visible element/text descendants and nonzero BOTH axes.
+ const visible = e => {
+   if (!e || !e.isConnected) return false;
+   const style = getComputedStyle(e);
+   if (style.display === 'contents') {
+     return Array.from(e.childNodes).some(child => {
+       if (child.nodeType === Node.ELEMENT_NODE) return visible(child);
+       if (child.nodeType !== Node.TEXT_NODE) return false;
+       const range = document.createRange();
+       range.selectNode(child);
+       const rect = range.getBoundingClientRect();
+       return rect.width > 0 && rect.height > 0;
+     });
+   }
+   if (e.checkVisibility && !e.checkVisibility()) return false;
+   if (!e.checkVisibility) {
+     const ancestor = e.closest('details,summary');
+     if (ancestor !== e && ancestor?.nodeName === 'DETAILS' && !ancestor.open) return false;
+   }
+   if (style.visibility !== 'visible') return false;
+   const rect = e.getBoundingClientRect();
+   return rect.width > 0 && rect.height > 0;
+ };
  const all = s => Array.from(document.querySelectorAll(s)).filter(visible);
  const has = s => all(s).length > 0;
  let category = 'none';

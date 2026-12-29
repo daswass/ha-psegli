@@ -121,6 +121,10 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
                 'generic_info': '<div role="alert">Welcome information</div>',
                 'unknown_alert': '<div role="alert">unrecognized</div>',
                 'unknown_invalid': '<input aria-invalid="true">',
+                'contents_factor': '<div style="display:contents" data-se="authenticator-verification"><span>factor</span></div>',
+                'contents_alert': '<div style="display:contents" role="alert">notice</div>',
+                'zero_height_factor': '<div style="height:0;width:100px;overflow:hidden" data-se="authenticator-verification"></div>',
+                'closed_details_factor': '<details><summary>closed</summary><div data-se="authenticator-verification">factor</div></details>',
                 'info_challenge': '<div role="alert">Welcome information</div><input autocomplete="one-time-code">',
                 'hidden_passive': '<input hidden autocomplete="one-time-code"><iframe hidden src="/bframe"></iframe><a href="/anchor">captcha</a>',
             }
@@ -324,6 +328,8 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
             ('unknown_alert', 'generic_alert', 'document_unclassified'),
             ('info_challenge', 'otp', 'human_action_required'),
             ('unknown_invalid', 'unknown', 'document_unclassified'),
+            ('contents_factor', 'factor', 'human_action_required'),
+            ('contents_alert', 'generic_alert', 'document_unclassified'),
         ]:
             with self.subTest(mode=mode):
                 self.mode = mode
@@ -354,3 +360,13 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
         self.mode = 'ambiguous_user'
         self.assertFalse(await self.execute())
         self.assertEqual(self.posts, 0)
+
+    async def test_playwright_visibility_parity_zero_size_and_closed_details(self):
+        for mode in ('zero_height_factor', 'closed_details_factor'):
+            with self.subTest(mode=mode):
+                self.mode = mode
+                await self.page.goto(self.base + '/identity')
+                self.assertFalse(await self.page.locator('[data-se=authenticator-verification]').is_visible())
+                self.assertTrue(await self.execute())
+        self.assertEqual(self.posts, 2)
+        self.assertEqual(self.factor_requests, 0)

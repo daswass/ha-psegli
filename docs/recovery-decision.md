@@ -11,7 +11,11 @@ document_class. OTP, factor and CAPTCHA take priority over generic alerts;
 existing provider error-container structure is auth_error, not proof of MFA.
 Visible role=alert is generic_alert irrespective of its English text. Unknown
 invalid or ambiguous controls stop. Hidden templates and passive anchor links
-are not challenges. Unknown driver failures remain failures, never permission.
+are not challenges. Visibility follows the pinned Playwright semantics, including
+display:contents visible descendants, both nonzero dimensions and closed-details
+handling. Actual-controller regressions cover visible contents factor/alert
+stops and invisible zero-height/closed-details controls. Unknown driver failures
+remain failures, never permission.
 
 There is no evidence-backed safe informational-alert allow-rule for the identity
 page. Inventing one or ignoring all alerts would weaken the boundary. Accordingly
