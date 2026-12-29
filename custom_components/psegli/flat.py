@@ -19,8 +19,18 @@ def flat_columns(series: list) -> list:
     flat = [s for s in series if FLAT_METER.fullmatch(s.get("name") or "")]
     if not flat:
         return series
-    if any("Off-Peak" in (s.get("name") or "") or
-           "On-Peak" in (s.get("name") or "") for s in series):
+    # Base meter names are also legend/identity markers in TOU envelopes.
+    # Only an explicit empty list proves no readings; null/missing/malformed
+    # data must not be silently treated as harmless metadata. Keep markers in
+    # the response so the existing TOU paired-column identity checks see them.
+    has_tou_energy = any(
+        ("Off-Peak" in (s.get("name") or "") or
+         "On-Peak" in (s.get("name") or "")) and s.get("data") != []
+        for s in series)
+    if all(s.get("data") == [] for s in flat):
+        if has_tou_energy:
+            return series
+    elif has_tou_energy:
         raise ValueError("Ambiguous mixed flat and TOU energy series")
     groups = defaultdict(list)
     for item in flat:
