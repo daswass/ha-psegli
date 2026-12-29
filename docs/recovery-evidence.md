@@ -1,5 +1,9 @@
 # Recovery evidence: diagnostic correction, not restoration
 
+For the later diagnostic-only precredential navigation investigation and
+candidate version plan, see [precredential navigation](precredential-navigation.md).
+The historical exception remains unknown; no authentication retry is added.
+
 The diagnostic change merged as PR #37 at ca6393a. Release 2.4.21 packages
 those merged changes for both the integration and app without altering behavior.
 It does **not** establish

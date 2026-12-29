@@ -25,6 +25,16 @@ REASONS = frozenset({
 ENUMS = {"event": frozenset({"resume", "recover", "manual_rearm"}),
          "stage": STAGES, "reason": REASONS,
          "outcome": frozenset({"verified", "denied", "unknown"})}
+DETAIL_ENUMS = {
+    "precredential_step": frozenset({
+        "initial_goto", "account_location_inspection", "human_action_inspection",
+        "credential_form_inspection", "credential_fill",
+    }),
+    "precredential_error": frozenset({
+        "timeout", "navigation", "page_closed", "locator_ambiguity",
+        "inspection_exception",
+    }),
+}
 
 
 def sanitize(value):
@@ -32,7 +42,7 @@ def sanitize(value):
     if type(value) is not dict:
         return {}
     result = {}
-    for key, allowed in ENUMS.items():
+    for key, allowed in {**ENUMS, **DETAIL_ENUMS}.items():
         item = value.get(key)
         if type(item) is str and item in allowed:
             result[key] = item
