@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.21 (integration and automation app)
+
+- Package the already-merged PR #37 bounded recovery/manual-rearm diagnostics as an explicit release. No authentication behavior or safety limit changes.
+- Both manifests advance to 2.4.21 so deployment does not rely on silently replacing same-version files. Installed 2.4.20 app / 2.4.18 integration are unchanged until a separately authorized deployment.
+- A successful manual import is not proof of gate rearm or aged recovery; see [diagnostic evidence and acceptance](docs/recovery-evidence.md).
+
 ## 2.4.20 (automation app only)
 
 - Fix manual login's cached-IdP/account-redirect race: classify only the freshly settled exact origin, and let a real account landing continue into energy-session capture.

@@ -1,10 +1,18 @@
 # Recovery evidence: diagnostic correction, not restoration
 
-This unversioned offline change is based on 2832e6c. It does **not** establish
+The diagnostic change merged as PR #37 at ca6393a. Release 2.4.21 packages
+those merged changes for both the integration and app without altering behavior.
+It does **not** establish
 that renewal is restored, reset a gate, authorize a login, or change the deployed
-app 2.4.20 / integration 2.4.18. Release/version decisions remain with review.
-No provider, Home Assistant, SSH, authentication, recorder import, deployment or
-restart was performed to develop or test this change.
+app 2.4.20 / integration 2.4.18 until release review and authorized deployment.
+The inspected installation has no HACS entry, so same-version HACS redownload
+is unavailable there. The integration remains a documented manually copied custom
+integration; do not silently replace its same-version files. Use the reviewed
+versioned release, back up first, verify exact installed hashes and loaded
+diagnostic imports, and restart Core only when required to load changed code.
+The release preflight used read-only HA/SSH inspection and restored maintenance
+SSH to stopped. No provider request, authentication, recorder import, deployment
+or Core restart was performed to prepare this release.
 
 ## High-confidence code behavior
 
