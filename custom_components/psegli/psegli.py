@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 from .const import ATTR_COMPARISON, ATTR_DESCRIPTION, ATTR_LAST_UPDATE
 from .exceptions import InvalidAuth
 from .statistics import portal_timestamp
+from .flat import flat_columns
 from .session import async_session_job
 
 _LOGGER = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class _CookieScopes(CookieJar):
 
 def _meter_columns(series: list) -> list:
     """Resolve the portal's two chart formats before indexing by series name."""
+    series = flat_columns(series)
     measured = {s.get("name") for s in series
                 if s.get("type") == "areaspline" and s.get("data")}
     markers = set()
@@ -462,6 +464,7 @@ class PSEGLIClient:
                                  series_name, len(valid_points), values[:5])
 
                     result["chart_data"][series_name] = {
+                        "flat_direction": series.get("flat_direction"),
                         "latest_value": latest_point["value"],
                         "latest_timestamp": latest_point["timestamp"].isoformat(),
                         "min_value": min(values) if values else 0,

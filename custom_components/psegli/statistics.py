@@ -38,11 +38,17 @@ def portal_timestamp(milliseconds: float) -> datetime:
 def directional_points(chart_data: dict, *, exports_only: bool = False) -> dict:
     """Aggregate meters once per tariff/direction without netting imports."""
     grouped = defaultdict(lambda: defaultdict(float))
+    if (any(s.get("flat_direction") for s in chart_data.values()) and
+            any("Off-Peak" in name or "On-Peak" in name for name in chart_data)):
+        raise ValueError("Ambiguous mixed flat and TOU energy series")
     for name, series in chart_data.items():
-        tariff = "off_peak" if "Off-Peak" in name else "on_peak" if "On-Peak" in name else None
+        flat = series.get("flat_direction")
+        if flat is not None and flat not in ("usage", "export"):
+            raise ValueError("Invalid flat energy direction")
+        tariff = "flat" if flat else "off_peak" if "Off-Peak" in name else "on_peak" if "On-Peak" in name else None
         if tariff is None:
             continue
-        exporting = bool(GENERATION_METER.search(name))
+        exporting = flat == "export" if flat else bool(GENERATION_METER.search(name))
         if exports_only and not exporting:
             continue
         statistic_id = f"psegli:{tariff}_{'export' if exporting else 'usage'}"

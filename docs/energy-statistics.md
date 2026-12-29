@@ -1,5 +1,56 @@
 # Grid imports, exports, and backfills
 
+## Flat-rate grid channels in 2.4.22
+
+Integration 2.4.22 adds conservative support for the evidenced flat chart shape:
+one empty column named `Meter #123g (180)` and exactly two columns both named
+`Meter #123 (180)`, each explicitly labelled kWh by its tooltip suffix. These
+are synthetic identifiers, not reporter data. Actual meter identities must
+match exactly; identifiers are never removed or normalized to merge meters.
+The populated channels must have identical, contiguous hourly timestamps,
+finite numeric readings without nulls, one nonnegative channel and one
+nonpositive channel across the entire range. Their order does not matter.
+The g marker alone never implies zero exports. Zero readings in a populated
+channel are preserved; two all-zero channels are directionally ambiguous and
+are rejected. A single mixed-sign net series is not split into supposed gross
+flows. The (180) text is a recognized format boundary, not an inferred tariff
+or register definition. Other flat formats/custom names are not yet supported.
+
+The preserved directional grid energy uses **psegli:flat_usage** (grid import)
+and **psegli:flat_export** (grid return), with increasing kWh sums. These are not
+whole-house consumption or total solar generation. Mixed flat/TOU responses
+and additional possibly overlapping energy channels are rejected rather than
+double-counted. Existing TOU identifiers/history, recorder reconciliation,
+DST rejection, offsets and backfill limits remain unchanged. Flat channels
+currently require identical complete coverage; sparse or ambiguous responses
+stop safely instead of synthesizing missing readings.
+
+### Manual reporter acceptance
+
+1. After release/install approval, update the **entire** integration directory
+   (including flat.py) to 2.4.22 and restart Home Assistant. Automation app stays
+   2.4.21; this parser change requires no new login or recovery setting.
+2. Let the ordinary current-data update run, or explicitly choose a bounded
+   psegli.update_statistics request with days_back: 0 (yesterday/today).
+   Updating files itself does not initiate a historical backfill.
+3. Check Actions errors, the statistics-committed log, and Developer Tools →
+   Statistics for both flat IDs and expected dates. In Energy, explicitly select
+   PSEG Flat Usage for grid consumption and PSEG Flat Export for returned energy.
+   Do not select a total and overlapping TOU breakdown for the same energy.
+   Existing Energy preferences are not edited automatically.
+4. Compare the matching interval with the portal's separate grid channels.
+   Only after current data is correct, optionally request a small historical
+   backfill. On error inspect existing coverage before rerunning; prior windows
+   may already be committed. Do not repeat login/MFA to solve a format error.
+
+Validation is offline with wholly synthetic fixtures and mocked recorder/HTTP
+interfaces. The reporter's redacted snippets do not prove original names share
+the same identifier: if actual names differ, runtime matching rejects them.
+Only then clarify the meter relationship (without disclosing its identifier).
+No reporter end-to-end resolution, live writes or deployment is claimed.
+
+## Time-of-use grid channels
+
 PSEG's bidirectional meters expose separate import and export channels. Default
 labels such as `Meter #123g - Off-Peak` identify generation with a `g` suffix;
 those negative kWh become positive export statistics. Consumption channels stay
