@@ -113,6 +113,13 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
                 html = '<input autocomplete="one-time-code">'
             else:
                 html = '<form method="post" action="/credential"><input name="username"><input name="password" type="password"><button>LOG IN</button></form>'
+            if self.mode.startswith('pseg_current_form'):
+                html = ('<form method="post" action="/credential">'
+                        '<input name="identifier" autocomplete="username">'
+                        '<input name="credentials.passcode" type="password" autocomplete="current-password">'
+                        '<button>LOG IN</button></form>')
+                if self.mode.endswith('_otp'):
+                    html += '<input autocomplete="one-time-code">'
             markers = {
                 'otp': '<input autocomplete="one-time-code">',
                 'factor': '<div data-se="authenticator-verification">factor</div>',
@@ -187,6 +194,16 @@ class RecoveryBrowser(unittest.IsolatedAsyncioTestCase):
         restored = await self.browser.new_context(storage_state=saved)
         self.assertTrue(any(c['value'] == 'fixture-rotated' for c in await restored.cookies()))
         await restored.close()
+
+    async def test_pseg_current_password_form_submits_once(self):
+        self.mode = 'pseg_current_form'
+        self.assertTrue(await self.execute())
+        self.assertEqual(self.posts, 1)
+
+    async def test_pseg_current_password_form_with_distinct_otp_stops(self):
+        self.mode = 'pseg_current_form_otp'
+        self.assertFalse(await self.execute())
+        self.assertEqual(self.posts, 0)
 
     async def test_visible_challenge_stops_without_submission(self):
         self.mode = 'challenge'
