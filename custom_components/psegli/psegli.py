@@ -74,8 +74,9 @@ def _meter_columns(series: list) -> list:
             raise ValueError(f"Ambiguous meter columns for {name}")
         generation = match[1] + "g" + (match[2] or "")
         export_name = f"{generation} - {tariff}"
-        if generation not in markers or export_name in columns or export_name in measured:
+        if export_name in columns or export_name in measured:
             raise ValueError(f"Cannot identify generation column for {name}")
+        missing_generation_marker = generation not in markers
 
         channels = []
         for item in group:
@@ -91,6 +92,29 @@ def _meter_columns(series: list) -> list:
                     raise ValueError("Invalid numeric hourly energy point")
                 points[x] = y
             channels.append(points)
+        if missing_generation_marker:
+            # Do not infer a pair when the payload advertises a different
+            # generation meter. Only allow the genuinely markerless format.
+            has_generation_marker = any(
+                re.fullmatch(r"Meter #\d+g(?: .*)?", marker)
+                for marker in markers
+            )
+            is_rate_194 = bool(re.fullmatch(r"Meter #\d+ \(194\)", meter))
+            zero_only = [
+                all(v is None or v == 0 for v in ch.values())
+                for ch in channels
+            ]
+            positive_only = [
+                all(v is None or v >= 0 for v in ch.values())
+                and any(v is not None and v > 0 for v in ch.values())
+                for ch in channels
+            ]
+            valid_usage_pair = (
+                (positive_only[0] and zero_only[1])
+                or (positive_only[1] and zero_only[0])
+            )
+            if has_generation_marker or not (is_rate_194 and valid_usage_pair):
+                raise ValueError(f"Cannot identify generation column for {name}")
         if (channels[0].keys() != channels[1].keys()
                 and all(v is None or v == 0 for channel in channels for v in channel.values())):
             raise ValueError("Ambiguous zero-only channels with different coverage")
