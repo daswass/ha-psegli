@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.25 automation app (app only)
+
+- Package the merged My Account form fix (#46) so Supervisor offers an explicit upgrade. Recognize the ordinary password field without treating it as OTP; retain the existing stops for MFA and CAPTCHA.
+- The integration stays at 2.4.26. This release does not change statistics parsing or establish unattended recovery.
+
 ## 2.4.26 integration / 2.4.24 automation app (candidate)
 
 - Replace the conflated human-action boolean with an atomic, finite document decision. Explicit OTP/factor/CAPTCHA markers stop as human action; authentication-error structure stops separately; generic alerts and unknown/ambiguous states stop without falsely claiming MFA is required. Fixed categories survive both packaged sanitizers and HA receipts.
