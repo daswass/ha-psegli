@@ -91,6 +91,20 @@ class PairedColumnsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.parse(self.column("Off-Peak", [2]), self.column("Off-Peak", [0]))
 
+    def test_markerless_rate_194_allows_only_unambiguous_usage_and_zero_export(self):
+        for channels in (([2, 3], [0, 0]), ([0, 0], [2, 3])):
+            series = [self.column("Off-Peak", values) for values in channels]
+            parsed = PSEGLIClient._parse_data(None, {}, {"Data": {"series": series}})
+            from chart_client.statistics import directional_points
+            actual = {key: [value for _, value in points]
+                      for key, points in directional_points(parsed["chart_data"]).items()}
+            self.assertEqual(actual, {"psegli:off_peak_usage": [2, 3],
+                                      "psegli:off_peak_export": [0, 0]})
+        for channels in (([2], [-1]), ([2], [1]), ([0], [0])):
+            with self.subTest(channels=channels), self.assertRaises(ValueError):
+                series = [self.column("Off-Peak", values) for values in channels]
+                PSEGLIClient._parse_data(None, {}, {"Data": {"series": series}})
+
     def test_missing_hour_requires_same_meter_and_timestamp(self):
         for meter, shift in (("Meter #456 (194)", 0), (self.meter, 3600000)):
             off = [self.column("Off-Peak", [None]) for _ in range(2)]
