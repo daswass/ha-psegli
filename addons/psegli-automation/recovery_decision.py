@@ -48,17 +48,24 @@ OBSERVE_DOCUMENT = r"""() => {
  };
  const all = s => Array.from(document.querySelectorAll(s)).filter(visible);
  const has = s => all(s).length > 0;
+ const users=all('input[name="username"],input[type="email"],input[name="identifier"][autocomplete="username"]');
+ const passwords=all('input[name="password"],input[type="password"]');
+ const buttons=all('button,[role="button"],input[type="submit"]').filter(
+   e => (e.getAttribute('aria-label') || e.innerText || e.value || '').trim()==='LOG IN');
+ // Okta names the actual password input credentials.passcode on this
+ // documented sign-in form. Do not confuse it with a separate OTP control.
+ const passwordAlias=passwords.length===1 && users.length===1 && buttons.length===1
+   && passwords[0].matches('input[type="password"][name="credentials.passcode"][autocomplete="current-password"]')
+   && passwords[0].form && passwords[0].form===users[0].form && passwords[0].form===buttons[0].form
+   ? passwords[0] : null;
  let category = 'none';
- if (has('input[autocomplete="one-time-code"],input[name="credentials.passcode"],input[name="passcode"]')) category='otp';
+ if (all('input[autocomplete="one-time-code"],input[name="credentials.passcode"],input[name="passcode"]')
+       .some(e=>e!==passwordAlias)) category='otp';
  else if (has('[data-se="authenticator-verification"],[data-se="authenticator-enroll-list"]')) category='factor';
  else if (has('iframe[title*="challenge" i],iframe[src*="/bframe"]')) category='captcha';
  else if (has('.o-form-error-container')) category='auth_error';
  else if (has('[role="alert"]')) category='generic_alert';
  else if (has('[aria-invalid="true"]')) category='unknown';
- const users=all('input[name="username"],input[type="email"]');
- const passwords=all('input[name="password"],input[type="password"]');
- const buttons=all('button,[role="button"],input[type="submit"]').filter(
-   e => (e.getAttribute('aria-label') || e.innerText || e.value || '').trim()==='LOG IN');
  if (category==='none' && (users.length>1 || passwords.length>1 || buttons.length>1)) category='unknown';
  const ready=users.length===1 && passwords.length===1 && buttons.length===1 &&
    !users[0].disabled && !passwords[0].disabled && !buttons[0].disabled &&

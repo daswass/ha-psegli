@@ -246,7 +246,7 @@ async def primary_attempt(browser, timeout=40):
                 return False
             if not submitted:
                 precredential_step = "credential_form_inspection"
-                usernames = page.locator('input[name="username"]:visible, input[type="email"]:visible')
+                usernames = page.locator('input[name="username"]:visible, input[type="email"]:visible, input[name="identifier"][autocomplete="username"]:visible')
                 passwords = page.locator('input[name="password"]:visible, input[type="password"]:visible')
                 username, password = usernames.first, passwords.first
                 button = page.get_by_role("button", name="LOG IN", exact=True)
